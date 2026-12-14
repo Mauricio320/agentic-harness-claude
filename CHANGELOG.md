@@ -2,6 +2,28 @@
 
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). Versionado semver: un tag `vX.Y.Z` cubre `arnes`, `arnes-ui` y `arnes-mod`.
 
+## [0.9.1] - 2026-12-14
+
+La limpieza de worktrees funciona sola. Sale de la misma auditoría que la 0.9.0: el 2026-12-14 había 31 worktrees en renova365 y 38 en academico. El cierre automático existe desde la 0.8.7, pero no cerraba. En academico se sube sin MR y el arnés nunca se enteraba del merge: 26 pedidos seguían en `subido`. En renova365 la copia vieja del `harness.json` contaba como trabajo sin commitear, y eso lo arregla la migración de la 0.9.0. El plan está en `docs/CAMBIOS-AUDITORIA-0.8.11.md`, etapa 2.
+
+### Cambiado
+- El arnés se entera del merge mirando en git cuando no hay MR. Un pedido entregado o subido cuya rama ya está entera en su destino, por merge o por squash, pasa a fusionado («visto en git»). Solo cuenta un pedido que commiteó algo, y ante cualquier duda (no se pudo traer origin, una rama no está entera) se queda como estaba.
+- Un pedido visto en git se cierra borrando su worktree y su rama local. La rama de origin no se toca: sin un MR fusionado puede ser de más gente. El cierre automático espera una semana sin actividad para estos pedidos, porque subir directo al destino los deja fusionados en el mismo push y la persona vuelve al worktree para un retoque. Con `/arnes:cerrar` se cierran de inmediato.
+- Si la rama de un pedido visto en git recibe commits después, el pedido vuelve a `subido`.
+- `/arnes:cerrar` sin confirmar, el modo mirar, no escribe nada: ni el registro, ni refs, ni un fetch, ni el índice de un worktree. Dice lo que sabe con lo que ya se trajo de origin, y lo que dice que hará es lo que después hace.
+
+### Corregido
+- Ramas que nunca se borran, ni en local ni en origin, por ningún camino del cierre: `main`, `master`, `develop` y toda rama que sea destino de alguien en ese repo. Antes, un pedido con `dev` o `develop` registrada podía borrarla. Una rama que usa otro pedido sin cerrar también se queda.
+- Un worktree en HEAD suelto con commits que no están en ninguna rama ya no se borra.
+- `?? .tmp/` no cuenta como trabajo sin commitear cuando adentro solo hay `.tmp/harness/`. Frenaba salir de un worktree (35808028).
+- Un pedido subido sin MR dice «subido sin MR, desde hace N días», no «MR sin número esperando aprobación».
+- `issues.js list` y el modo mirar responden. Por cada pedido y cada repo se lanzaba un git por rescate; en un proyecto de juguete de 40 worktrees, `list` bajó de 12 s a 0,3 s. En renova365 no respondía en dos minutos; ahora el modo mirar tarda 32 s ahí y 64 s en academico.
+- El pedido de la sesión en curso que sube directo a su destino no se cierra en su misma entrega.
+
+### Notas
+- Medido el 2026-12-14 con el modo mirar, antes de que la migración de la 0.9.0 corra en esos proyectos: en renova365, 12 pedidos fusionados por cerrar y 11 carpetas de worktree por borrar; en academico, 19 y 5. Lo demás se queda mientras tenga cambios sin commitear, y parte de eso son las copias viejas del `harness.json`.
+- Límite conocido: una rama compartida de larga vida que nadie declaró como destino puede contar como llegada si entra entera a la rama por defecto. Se borra su copia local, nunca la de origin, y solo si no tiene commits sin subir ni está abierta en un checkout.
+
 ## [0.9.0] - 2026-12-14
 
 Sale de auditar 16 sesiones reales del 3 al 11 de diciembre, ocho en renova365 y ocho en academico, todas con la 0.8.11. La persona lo resumió así: «me pidió commitear harness json y se paraba, esto no debe ser así, debe ser agnóstico a todo». En tres sesiones (57995e1b, 9ad32965, c97beca0), seis turnos terminaron pidiéndole un comando de git por el `.claude/harness.json`. La causa era una sola: el arnés guardaba lo aprobado dentro de un archivo que el repo versiona, y lo copiaba entre el checkout principal y los worktrees. El plan y la evidencia están en `docs/CAMBIOS-AUDITORIA-0.8.11.md`, etapa 1.
