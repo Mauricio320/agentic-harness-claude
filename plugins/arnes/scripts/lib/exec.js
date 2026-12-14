@@ -10,13 +10,22 @@ const path = require('path');
 const MAX_LINE = 7000;
 const MAX_BUFFER = 1 << 28;
 
+// En un proceso de solo leer (ARNES_SOLO_LEER=1, el modo mirar de issues.js cerrar) nada cambia el repo
+// mientras corre, así que el mismo comando en la misma carpeta da lo mismo y se corre una vez: con 40
+// worktrees, mirar lanzaba unos 1.400 git, la mayoría repetidos (git worktree list 242 veces), y tardaba
+// 37 s (H12, 2026-12-14).
+const seen = new Map();
 function git(cwd, args, env) {
+  const memo = !env && process.env.ARNES_SOLO_LEER === '1' ? `${cwd}\0${args.join('\0')}` : null;
+  if (memo && seen.has(memo)) return seen.get(memo);
   const r = spawnSync('git', ['-c', 'core.quotePath=false', ...args], { cwd, encoding: 'utf8', maxBuffer: MAX_BUFFER, env: env || process.env });
-  return {
+  const out = {
     status: r.status == null ? -1 : r.status,
     stdout: r.stdout || '',
     stderr: r.stderr || (r.error ? String(r.error.message) : ''),
   };
+  if (memo) seen.set(memo, out);
+  return out;
 }
 
 function lines(text) {

@@ -116,6 +116,29 @@ test('integrate se niega con el checkout en otra rama, y close solo borra uno si
   assert.ok(sentinel(dir));
 });
 
+// Un dev que dejó su worktree en HEAD suelto con commits: su rama no los tiene, el merge no los llevaría y
+// borrar el worktree los dejaría huérfanos (2026-12-14).
+test('integrate y close no borran un worktree en HEAD suelto con commits que no están en ninguna rama', () => {
+  const dir = single();
+  const wt = h.isolatedDev(dir, 'a4');
+  h.git(wt, 'checkout', '-q', '--detach');
+  h.write(wt, 'src/d.ts', 'd\n');
+  const suelto = h.commitAll(wt, 'feat: d');
+  for (const mode of ['close', 'integrate']) {
+    const r = ledger(dir, mode, 'agent-a4');
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.match(r.stderr, /agent-a4: se queda: tiene commits que no están en ninguna rama/);
+    assert.ok(fs.existsSync(wt));
+    assert.equal(h.git(wt, 'rev-parse', 'HEAD'), suelto);
+  }
+  assert.equal(entries(dir)[0].status, 'abierto');
+  assert.ok(!fs.existsSync(path.join(dir, 'src', 'd.ts')), 'no integró nada');
+  h.git(wt, 'checkout', '-q', '-B', 'worktree-agent-a4');
+  const r = ledger(dir, 'integrate', 'agent-a4');
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(fs.readFileSync(path.join(dir, 'src', 'd.ts'), 'utf8'), 'd\n', 'en su rama, se integra');
+});
+
 test('un worktree que Claude Code borró porque el dev no dejó cambios sale del registro como retirado', () => {
   const dir = single();
   const wt = h.isolatedDev(dir, 'a1');
@@ -176,6 +199,24 @@ test('git worktree remove a mano y ExitWorktree se niegan con el enlace del arn�
   assert.equal(g.out.hookSpecificOutput.permissionDecision, 'deny');
   assert.match(g.out.hookSpecificOutput.permissionDecisionReason, /enlaces del arnés .*node_modules/);
   assert.ok(sentinel(dir));
+});
+
+// 35808028 (2026-12-14): en un repo que no ignora .tmp/, git muestra la carpeta entera como «?? .tmp/» y el
+// filtro de .tmp/harness/ no la reconocía: el estado del arnés contaba como trabajo y frenaba ExitWorktree.
+test('un worktree cuyo único resto sin seguimiento está bajo .tmp/harness/ no cuenta como trabajo; con otro archivo en .tmp/, sí', () => {
+  const dir = h.tmp('wt-tmp');
+  h.repo(dir, { '.gitignore': 'node_modules/\n.claude/worktrees/\n', '.claude/harness.json': h.repoManifest('api'), 'src/a.ts': 'a\n' });
+  const wt = h.nativeWorktree(dir, 'cobros');
+  h.write(wt, '.tmp/harness/plan.md', '# Plan: Cobros\n');
+  h.write(wt, '.tmp/harness/informes/verify.md', 'informe\n');
+  assert.equal(h.git(wt, 'status', '--porcelain'), '?? .tmp/', 'git muestra la carpeta entera');
+  const { nativeWork } = require('../scripts/worktree-ledger.js');
+  assert.deepEqual(nativeWork(dir, 'main'), []);
+  const exit = (cwd) => h.hook('worktree-remove', { hook_event_name: 'PreToolUse', tool_name: 'ExitWorktree', tool_input: { action: 'remove' }, cwd });
+  assert.equal(exit(wt).out, null, 'ExitWorktree con borrado pasa');
+  h.write(wt, '.tmp/otro.txt', 'de la persona\n');
+  assert.deepEqual(nativeWork(dir, 'main').map((n) => [n.name, n.dirty]), [['cobros', 1]]);
+  assert.match(exit(wt).out.hookSpecificOutput.permissionDecisionReason, /1 archivo\(s\) sin commitear/);
 });
 
 test('build.js end --worktree integra el worktree del dev antes de cerrar su workspace; con conflicto no cierra nada', () => {

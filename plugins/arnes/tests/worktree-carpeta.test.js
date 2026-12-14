@@ -179,6 +179,30 @@ test('ExitWorktree con remove: con cambios sin commitear en un repo no quita nad
   assert.ok(fs.existsSync(path.join(root, 'api', 'node_modules', 'paquete', 'centinela.js')));
 });
 
+// git worktree remove no mira los commits de un HEAD suelto: quitar el repo los dejaba huérfanos (2026-12-14).
+test('un repo traído en HEAD suelto con commits que no están en ninguna rama no se quita; con el sí a perderlo, sí, y lo dice', () => {
+  const root = folder();
+  const wt = h.nativeWorktree(root, 'talleres');
+  start(wt);
+  const api = path.join(wt, 'api');
+  h.git(api, 'checkout', '-q', '--detach');
+  h.write(api, 'src/suelto.ts', 'suelto\n');
+  h.commitAll(api, 'feat: suelto');
+  const r = exit(wt);
+  assert.equal(r.out.hookSpecificOutput.permissionDecision, 'deny');
+  assert.match(r.out.hookSpecificOutput.permissionDecisionReason, /no borro este worktree: api tiene commits que no están en ninguna rama, y se perderían/);
+  assert.ok(fs.existsSync(api) && isLink(path.join(api, 'node_modules')), 'no tocó nada');
+  let u = h.run('worktree-carpeta.js', ['unmaterialize'], { cwd: wt });
+  assert.equal(u.status, 1, u.stdout + u.stderr);
+  assert.match(u.stdout, /^no quito: api tiene commits que no están en ninguna rama$/m);
+  assert.ok(fs.existsSync(api));
+  u = h.run('worktree-carpeta.js', ['unmaterialize', '--con-cambios'], { cwd: wt });
+  assert.equal(u.status, 0, u.stdout + u.stderr);
+  assert.match(u.stdout, /^api: quité su worktree, con sus commits que no estaban en ninguna rama; la rama feature\/talleres queda en el repo/m);
+  assert.ok(!fs.existsSync(api));
+  assert.ok(fs.existsSync(path.join(root, 'api', 'node_modules', 'paquete', 'centinela.js')));
+});
+
 // Borra el worktree de carpeta por fuera del arnés, como Claude Code desde la 2.1.205: primero los
 // enlaces de adentro, sin seguirlos, y después git worktree remove --force. Sin quitar antes los
 // enlaces, git para Windows sigue las junctions y vacía el node_modules del checkout principal.

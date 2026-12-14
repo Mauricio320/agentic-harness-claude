@@ -1,6 +1,6 @@
 ---
 name: cerrar
-description: Cerrar y limpiar lo que el arnés creó para los issues. Cierra el issue cuyo MR ya se mergeó (la rama por defecto al día, la rama del issue borrada en local y en origin), recupera o descarta el trabajo sin commitear que quedó rescatado sin su worktree, y borra lo que sobre de los issues entregados (worktrees, ramas de tareas, informes, fotos y reportes), con su tamaño, solo lo que marque la persona, solo lo registrado y en orden seguro. Lo que ningún registro conoce solo se nombra.
+description: Cerrar y limpiar lo que el arnés creó para los issues. Cierra el issue fusionado, por su MR o porque su rama ya está en su destino (la rama por defecto al día, la rama del issue borrada en local, y en origin solo con MR), recupera o descarta el trabajo sin commitear que quedó rescatado sin su worktree, y borra lo que sobre de los issues entregados (worktrees, ramas e informes), con su tamaño, solo lo que marque la persona, solo lo registrado y en orden seguro. Lo que ningún registro conoce solo se nombra.
 argument-hint: "[<issue>]"
 disable-model-invocation: true
 ---
@@ -13,16 +13,16 @@ Los scripts viven en `${CLAUDE_PLUGIN_ROOT}/scripts`; abajo, `S`. Córrelos con 
 
 El ciclo de un issue termina en main: planeado, construido, verificado, revisado, entregado, subido con su MR, mergeado y cerrado. El arnés anota en un registro por issue todo lo que crea para él, y esta skill cierra el ciclo y borra solo eso; antes de borrar, para la app que haya levantado. Nunca toca la conversación, ni nada que no esté en un registro.
 
-Lo normal ya no pasa por aquí: al subir, ship borra lo que creó para el issue, y en cada entrega el arnés cierra solo los issues cuyo MR ya se mergeó. Esta skill es para no esperar a la próxima entrega y para lo que pide una decisión: un rescate, cambios sin commitear, algo entregado que no se mergeó, lo desconocido. Son dos comandos: uno mira y el otro hace.
+Lo normal ya no pasa por aquí: al subir, ship borra lo que creó para el issue, y en cada entrega el arnés cierra solo los issues fusionados: por su MR, o sin MR cuando su rama llegó a su destino y lleva una semana sin tocarse. Esta skill es para no esperar y para lo que pide una decisión: un rescate, cambios sin commitear, algo entregado que no se mergeó, lo desconocido. Son dos comandos: uno mira y el otro hace.
 
-1. **Mirar, sin borrar:** `node "S/issues.js" cerrar`, con el issue de `$ARGUMENTS` detrás si vino. Consulta los MR (con glab o gh) y dice, por cada issue entregado, subido o mergeado, o con un rescate:
-   - con el MR mergeado, lo que haría al cerrarlo: la rama por defecto al día, la rama del issue borrada en local y en origin, y lo registrado que se borra, con su tamaño;
-   - sin mergear, lo que se borraría, con su tamaño, y lo que se queda y por qué (un worktree con commits sin integrar, la rama del issue hasta el merge, cambios sin commitear, una sesión viva, un rescate de trabajo sin commitear que quedó sin su worktree);
+1. **Mirar, sin borrar:** `node "S/issues.js" cerrar`, con el issue de `$ARGUMENTS` detrás si vino. No escribe nada: consulta los MR (con glab o gh), mira en git lo subido sin MR con lo que ya trajo de origin, y dice, por cada issue entregado, subido o mergeado, o con un rescate:
+   - fusionado, lo que hará al cerrarlo: la rama por defecto al día, la rama del issue borrada en local y, solo si tenía MR, en origin, y lo registrado que se borra, con su tamaño;
+   - sin mergear, lo que se borraría, con su tamaño, y lo que se queda y por qué (commits sin integrar, la rama del issue, cambios sin commitear, una sesión viva, un rescate que quedó sin su worktree);
    - al final, lo que hay en `.tmp` o en las carpetas de worktrees que ningún registro conoce.
-2. **Con `$ARGUMENTS` y su MR mergeado, no preguntes:** la persona lo pidió al escribir la skill, y vas al paso 3 con ese issue. Si dice que la sesión está dentro del worktree del issue, sal con ExitWorktree y `action: "remove"`, y vuelve al paso 1. Si ExitWorktree no deja borrarlo porque la sesión no es su dueña, sal con `action: "keep"` y sigue: se borra desde el checkout principal.
+2. **Con `$ARGUMENTS` y fusionado, no preguntes:** la persona lo pidió al escribir la skill, y vas al paso 3 con ese issue. Si dice que la sesión está dentro del worktree del issue, sal con ExitWorktree y `action: "remove"`, y vuelve al paso 1. Si ExitWorktree no deja borrarlo porque la sesión no es su dueña, sal con `action: "keep"` y sigue: se borra desde el checkout principal.
    **Si no, una sola pregunta**, en un bloque numerado:
    - un punto por issue mergeado, con `Recomiendo:` cerrarlo;
-   - un punto por issue entregado sin mergear, con lo que se borra y cuánto libera (la rama del issue se queda hasta el merge), y `Recomiendo:` borrarlo si está todo integrado;
+   - un punto por issue entregado sin mergear, con lo que se borra y cuánto libera (la rama del issue se queda), y `Recomiendo:` borrarlo si está todo integrado;
    - cada rescate, en un punto aparte, con su repo y sus archivos, y `Recomiendo:` recuperarlo; descartarlo es la alternativa;
    - el worktree de una carpeta con un repo con cambios sin commitear, también aparte, con `Recomiendo:` dejarlo y commitear antes;
    - lo desconocido al final, solo nombrado, con su tamaño: "no las conozco; decide tú si se borran, a mano".

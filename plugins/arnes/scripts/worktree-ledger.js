@@ -218,6 +218,14 @@ function describeRescue(x, now = new Date()) {
   return `rescate ${x.name} de ${x.repo}: ${x.count} archivo(s) sin commitear (${files}) que quedaron sin su worktree (rama ${x.branch}, guardado ${days ? `hace ${days} día(s)` : 'hoy'}); nunca se borra solo: /arnes:cerrar lo recupera o lo descarta`;
 }
 
+// ¿Lo único sin seguimiento dentro de .tmp/ es el estado del arnés? En un repo que no ignora .tmp/, git
+// muestra la carpeta entera como «?? .tmp/», y el filtro de .tmp/harness/ no la reconocía: el estado del
+// arnés contaba como trabajo y frenaba ExitWorktree (35808028, 2026-12-14). Se mira adentro solo entonces.
+function onlyHarness(wt) {
+  const inTmp = lines(git(wt, ['status', '--porcelain', '--untracked-files=all', '--', '.tmp']).stdout);
+  return inTmp.length > 0 && inTmp.every((l) => /^\?\? "?\.tmp\/harness\//.test(l));
+}
+
 // Lo mismo para el repo de dir, sin manifiesto: la rama por defecto es la de origin/HEAD, o main.
 // Con only, juzga solo ese worktree: al salir de uno se recorrían los 22 del repo, ocho git por cada uno.
 function nativeWork(dir, defaultBranch, now = new Date(), only = null) {
@@ -232,7 +240,7 @@ function nativeWork(dir, defaultBranch, now = new Date(), only = null) {
     const def = mergeTargets(w.main, defaultBranch).branch;
     const local = refExists(w.path, `refs/heads/${def}`) ? [def] : [];
     const unpushed = Number(git(w.path, ['rev-list', '--count', 'HEAD', '--not', '--remotes', ...local, '--']).stdout.trim()) || 0;
-    const dirty = lines(git(w.path, ['status', '--porcelain']).stdout).filter((l) => l.slice(3) !== rescate.MARKER && !/^"?\.tmp\/harness\//.test(l.slice(3)) && !isLink(path.join(w.path, l.slice(3).replace(/\/$/, '')))).length;
+    const dirty = lines(git(w.path, ['status', '--porcelain']).stdout).filter((l) => l.slice(3) !== rescate.MARKER && !/^"?\.tmp\/harness\//.test(l.slice(3)) && !(l === '?? .tmp/' && onlyHarness(w.path)) && !isLink(path.join(w.path, l.slice(3).replace(/\/$/, '')))).length;
     if (!unpushed && !dirty) continue;
     let created = now;
     try {
@@ -449,6 +457,9 @@ function integrateOne(project, entries, e, now) {
     }
     const rest = rescate.dirtyIn(e.path, ownFiles(e));
     if (rest.length) refuse(`${nameOf(e)}: el worktree sigue con cambios sin commitear (${rest.slice(0, 3).join(', ')}); no toqué nada`);
+    // Después de la foto, que en HEAD suelto queda fuera de la rama: el merge no llevaría esos commits y
+    // borrar el worktree los dejaría huérfanos (2026-12-14).
+    if (rescate.loose(e.path)) refuse(`${nameOf(e)}: se queda: ${rescate.LOOSE}`);
   }
   const ahead = refExists(repo, `refs/heads/${e.branch}`) ? unmerged(repo, e.branch, [e.target]) : [];
   if (ahead == null) refuse(`${nameOf(e)}: el destino ${e.target} no existe`);
@@ -486,6 +497,8 @@ function close(project, name, now = new Date()) {
     if (s.ahead == null) refuse(`${nameOf(e)}: el destino ${e.target} no existe`);
     if (s.ahead.length) refuse(`${nameOf(e)}: ${e.branch} tiene ${s.ahead.length} commit(s) sin integrar en ${e.target}; intégralo, o bórralo tú desde tu terminal si de verdad se descarta`);
     if (s.dirty.length) refuse(`${nameOf(e)}: el worktree tiene cambios sin commitear (${s.dirty.slice(0, 3).join(', ')}); intégralo, o descártalos tú`);
+    // En HEAD suelto, sus commits no están en la rama que mide ahead (2026-12-14).
+    if (fs.existsSync(e.path) && rescate.loose(e.path)) refuse(`${nameOf(e)}: se queda: ${rescate.LOOSE}`);
   }
   return hits.map((e) => {
     const repo = repoOf(project, e);

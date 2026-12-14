@@ -169,7 +169,8 @@ test('cerrar con el MR mergeado: lo dice al mirar, y con --write trae main, borr
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.match(r.stdout, /^cobros · mergeado: al cerrar$/m);
   assert.match(r.stdout, /^- api: borro la rama cobros de origin$/m);
-  assert.equal(state(dir), 'mergeado', 'mirar consulta el MR y anota que está mergeado');
+  // Desde el 2026-12-14 mirar no escribe nada: lo dice, y el registro queda como estaba hasta --write.
+  assert.equal(state(dir), 'subido', 'mirar consulta el MR y no anota nada');
   r = run(dir, 'issues.js', ['cerrar', 'cobros', '--write'], 'merged');
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.match(r.stdout, /^cobros: cerrado$/m);

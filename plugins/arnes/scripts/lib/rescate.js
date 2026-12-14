@@ -60,6 +60,20 @@ function dirtyIn(dir, own = []) {
     .filter((f) => f !== MARKER && !f.startsWith('.tmp/harness/') && !mine.has(f) && ![...mine].some((m) => f.startsWith(`${m}/`)));
 }
 
+// ¿dir está en HEAD suelto, en un commit que ninguna rama local ni ref remoto alcanza? Borrar el worktree
+// dejaría esos commits huérfanos: dirtyIn solo ve lo que no está commiteado, y git worktree remove --force
+// no pregunta (2026-12-14). En una rama, su commit está en ella y no hace falta preguntar. Si git no puede
+// decirlo, cuenta como suelto: el worktree se queda. → el commit, o null
+const LOOSE = 'tiene commits que no están en ninguna rama';
+function loose(dir) {
+  if (git(dir, ['symbolic-ref', '-q', 'HEAD']).status === 0) return null;
+  const head = git(dir, ['rev-parse', '--verify', '-q', 'HEAD']);
+  if (head.status !== 0) return null;
+  const sha = head.stdout.trim();
+  const r = git(dir, ['for-each-ref', '--contains', sha, '--count=1', '--format=%(refname)', 'refs/heads', 'refs/remotes']);
+  return r.status !== 0 || !r.stdout.trim() ? sha : null;
+}
+
 // Commitea en la rama de wt todo lo que tiene sin commitear, menos exclude, como treeOf: con
 // commit-tree, sin tocar los hooks del repo, y después deja el índice en el commit nuevo para que el
 // worktree quede limpio. Es la foto del trabajo de un subagente antes de integrarlo (worktree-ledger.js).
@@ -98,14 +112,20 @@ function save(wt, meta, exclude = []) {
   return u.status === 0 ? { ref, files, saved: true } : { ref, files, error: firstLine(u.stderr) };
 }
 
-// Los rescates del repo: [{ name, ref, at, worktree, branch, issue, files }]
+// Los rescates del repo: [{ name, ref, at, worktree, branch, issue, files }]. Con un solo git: antes era
+// uno más por rescate, y issues.js lo pide por cada issue (40 issues y 15 rescates: 640 git y 13 s de
+// issues.js list, H12, 2026-12-14).
 function list(repo) {
-  const refs = lines(git(repo, ['for-each-ref', '--format=%(refname)', PREFIX]).stdout);
-  return refs.map((ref) => {
-    const [at, ...body] = git(repo, ['log', '-1', '--format=%cI%n%B', ref]).stdout.split(/\r?\n/);
+  const r = git(repo, ['for-each-ref', '--format=%(refname)%00%(committerdate:iso-strict)%00%(contents)%00', PREFIX]);
+  const parts = r.status === 0 ? r.stdout.split('\0') : [];
+  const out = [];
+  for (let i = 0; i + 2 < parts.length; i += 3) {
+    const ref = parts[i].trim();
+    const body = parts[i + 2].split(/\r?\n/);
     const field = (k) => ((body.find((l) => l.startsWith(`${k}: `)) || '').slice(k.length + 2) || null);
-    return { name: ref.slice(PREFIX.length), ref, at: new Date(at), worktree: field('worktree'), branch: field('rama'), issue: field('issue'), files: body.filter((l) => l.startsWith('- ')).map((l) => l.slice(2)), count: Number(field('archivos')) || 0 };
-  });
+    out.push({ name: ref.slice(PREFIX.length), ref, at: new Date(parts[i + 1]), worktree: field('worktree'), branch: field('rama'), issue: field('issue'), files: body.filter((l) => l.startsWith('- ')).map((l) => l.slice(2)), count: Number(field('archivos')) || 0 });
+  }
+  return out;
 }
 
 // Los rescates del repo cuyo worktree ya no existe: el trabajo que quedó sin su carpeta.
@@ -198,4 +218,4 @@ function mark(wt, issue, pending) {
   return true;
 }
 
-module.exports = { PREFIX, MARKER, treeOf, dirtyIn, snapshot, save, list, orphans, discard, apply, recover, excludeWorktrees, mark };
+module.exports = { PREFIX, MARKER, LOOSE, treeOf, dirtyIn, loose, snapshot, save, list, orphans, discard, apply, recover, excludeWorktrees, mark };

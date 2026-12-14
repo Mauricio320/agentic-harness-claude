@@ -12,16 +12,18 @@ Quien ejecuta actualiza la columna Estado al empezar y al cerrar cada etapa: `pe
 
 | Etapa | Qué | Versión | Rama | Necesita de la persona | Estado |
 |---|---|---|---|---|---|
-| 1 | El arnés no ensucia el `harness.json` versionado | 0.9.0 | `feature/0.9.0-ajustes-fuera-del-arbol` | leer la lista de la migración en modo mirar | lista, espera el sí (2026-12-14) |
-| 2 | La limpieza de worktrees funciona sola | 0.9.1 | `feature/0.9.1-limpieza-sola` | leer la lista del cierre en modo mirar | pendiente |
-| 3 | Lo chico sin trabas | 0.9.2 | `feature/0.9.2-lo-chico` | decir si entra el paso 3.9; el 3.8 si se reproduce | pendiente |
-| 4 | Varias sesiones a la vez: app de escritorio y puertos | 0.9.3 | `feature/0.9.3-varias-sesiones` | dos ensayos en la app de escritorio | pendiente |
+| 1 | El arnés no ensucia el `harness.json` versionado | 0.9.0 | `feature/0.9.0-ajustes-fuera-del-arbol` | leer la lista de la migración en modo mirar | commiteada en local el 2026-12-14 (`57d3cb2`); sin subir ni fusionar |
+| 2 | La limpieza de worktrees funciona sola | 0.9.1 | `feature/0.9.1-limpieza-sola` | leer la lista del cierre en modo mirar | commiteada en local el 2026-12-14; la rama sale de la de la etapa 1, que no está en `main` |
+| 6 | Cada quien elige el modelo y el esfuerzo de sus agentes | 0.9.2 | `feature/0.9.2-agentes-a-gusto` | nada | pendiente; pedida el 2026-12-14, va antes que la 3 |
+| 3 | Lo chico sin trabas | 0.9.3 | `feature/0.9.3-lo-chico` | decir si entra el paso 3.9; el 3.8 si se reproduce | pendiente |
+| 4 | Varias sesiones a la vez: app de escritorio y puertos | 0.9.4 | `feature/0.9.4-varias-sesiones` | dos ensayos en la app de escritorio | pendiente |
 | 5 | El verde dice algo de las pruebas | 0.10.0 | `feature/0.10.0-pruebas` | nada | pendiente |
 
 Por qué este orden:
 
 - La 1 va primero porque es la queja de la persona, y la 2 y varias tareas de §8 dependen de ella.
 - La 2 va pegada a la 1: los worktrees fusionados de renova365 no cierran por la copia vieja del `harness.json`, que la migración de la 1 limpia.
+- La 6 la pidió la persona el 2026-12-14, con la etapa 2 en curso. Es chica, no depende de nada y va apenas cierre la 2.
 - La 3 son arreglos chicos, cada uno con su test, sin nada que averiguar fuera del repo.
 - La 4 tiene dos comprobaciones que piden la app de escritorio. Si no se pueden hacer cuando le toque, se hacen sus pasos 4.1 y 4.2, lo demás espera, y se sigue con la 5.
 - La 5 va al final porque es el cambio más grande en lo que hace verify y pide medir tiempos. No depende de la 2, la 3 ni la 4: si la persona la quiere antes, puede ir justo después de la 1.
@@ -207,8 +209,8 @@ La app de escritorio solo registra y borra los worktrees que ella creó. Los que
 
 ### Comprobar primero
 
-- **`issues.js list`** (H12): no respondió en dos minutos con 31 worktrees. Reproducir con un proyecto de juguete de 40 worktrees y medir dónde se va el tiempo. Sospecha: `sizeOf` recorre cada worktree entero. `Resultado:` pendiente.
-- **Qué escribe el modo mirar**: `issues.js cerrar` sin `--write` pasa por `refreshMerged`. Ver si escribe el registro o trae origin; si escribe, el paso 2.3 le agrega la forma que no escribe nada (regla 11). `Resultado:` pendiente.
+- **`issues.js list`** (H12): no respondió en dos minutos con 31 worktrees. Reproducir con un proyecto de juguete de 40 worktrees y medir dónde se va el tiempo. Sospecha: `sizeOf` recorre cada worktree entero. `Resultado:` no era eso. Node no sigue una junction al medir, y `sizeOf` sumó 17 ms. El tiempo se iba en los rescates: por cada pedido y cada repo corría un `for-each-ref` más un `git log` por rescate, 640 llamadas a git en el juguete de 40 worktrees con 15 rescates (12 s). Con un solo `for-each-ref` baja a 0,3 s.
+- **Qué escribe el modo mirar**: `issues.js cerrar` sin `--write` pasa por `refreshMerged`. Ver si escribe el registro o trae origin; si escribe, el paso 2.3 le agrega la forma que no escribe nada (regla 11). `Resultado:` escribía el registro (`checkedAt`, `mrStates`, el paso a `mergeado`), traía origin (refs, `FETCH_HEAD`, la marca de fetch) y el `git status` reescribía el índice de cada worktree. Ahora mirar nunca escribe, sin opción nueva.
 
 ### Pasos, en orden
 
@@ -236,7 +238,69 @@ Lo que no cambia: el cierre sigue corriendo en la entrega con push y en `/arnes:
 - ExitWorktree con borrado pasa en un worktree cuyo único resto es `.tmp/harness/`.
 - El cierre en modo mirar corrió sobre renova365 y academico sin escribir nada, y su lista (qué se cerraría solo y qué pide decisión) va en el resumen para la persona.
 
-## 5. Etapa 3 (0.9.2): lo chico sin trabas
+### Lo que cambió respecto de este plan
+
+- El squash no se detecta con `git merge-tree --write-tree`: ese comando le cambia la fecha a objetos que ya existen, y mirar tenía que ser de solo lectura. Se usa `git diff --raw` y `git merge-file -p --object-id` por archivo; pide git 2.43, y con uno más viejo vale solo el ancestro.
+- La rama de origin de un pedido visto en git no se borra. Sin un MR fusionado no hay señal de que sea solo de ese pedido.
+- Ramas que nunca se borran: `main`, `master`, `develop` y toda rama de destino de ese repo. La revisión encontró que un pedido con `dev` o `develop` registrada podía borrarla, también por el camino del MR, que es anterior a esta etapa.
+- El cierre sin preguntar espera una semana sin actividad para lo visto en git: subir directo al destino deja el pedido fusionado en el mismo push, y la persona vuelve a ese worktree.
+- Un pedido visto en git cuya rama recibe commits vuelve a `subido`.
+- Un worktree en HEAD suelto con commits fuera de toda rama no se borra. Era anterior a la etapa.
+
+### Resultado (2026-12-14)
+
+- Hecha en la rama `feature/0.9.1-limpieza-sola`, que sale de la de la etapa 1.
+- Suite: 698 tests en verde (eran 676).
+- Modo mirar del cierre sobre los proyectos reales, sin escribir nada y antes de que la migración de la 0.9.0 corra ahí. renova365 (32 s): 12 pedidos fusionados por cerrar, 11 carpetas de worktree por borrar, 18 pedidos que se quedan mientras tengan cambios sin commitear, 2 con un commit sin subir, y 42 cosas que ningún registro conoce (18 carpetas en `.claude/worktrees` y 24 en `.tmp`). academico (64 s): 19 fusionados, 5 de ellos esperando su semana, 5 carpetas por borrar, 37 que se quedan por cambios sin commitear, y 22 sin registro (13 carpetas y 9 en `.tmp`). Parte de lo que se queda son las copias viejas del `harness.json`.
+- Límite que queda: una rama compartida de larga vida que nadie declaró como destino puede contar como llegada si entra entera a la rama por defecto; se borra su copia local, nunca la de origin.
+
+## 4b. Etapa 6 (0.9.2): cada quien elige el modelo y el esfuerzo de sus agentes
+
+Pedida por la persona el 2026-12-14, mientras se ejecutaba la etapa 2: «un archivo de configuración donde tenga los agentes que se usan, el modelo y el esfuerzo; con eso cada quien lo coloca a su gusto, la configuración con la que trabaja». Va después de la etapa 2 y antes de la 3. No depende de ninguna otra. Lee además `docs/PLAN.md` §6.4 (agentes) y §6.5 (`arnes-mod`).
+
+### Qué pasa hoy
+
+- El modelo y el esfuerzo de cada agente están fijos en el frontmatter de `plugins/arnes/agents/<nombre>.md`: `dev` y `test-writer` en sonnet con esfuerzo medio, `reviewer` en opus con esfuerzo alto. Ese archivo vive en la copia instalada del plugin: quien quiera otro modelo tendría que editar la caché, y lo pierde al actualizar.
+- Las skills lanzan los agentes sin `model` ni `effort` (`skills/build`, `skills/verify`), salvo el reviewer en una ronda acotada, que va en sonnet (`skills/review`, y la línea «siguiente: lanza arnes:reviewer…» de `review.js`).
+- `lib/agentes.js` `check`, que `arnes-mod` consulta antes de cada lanzamiento, niega un `arnes:*` con otro modelo u otro esfuerzo, salvo que la persona lo haya pedido en su último mensaje.
+
+### Regla nueva
+
+1. Un archivo por persona, fuera de los proyectos: `<carpeta de configuración de Claude Code>/arnes/agentes.json`, con `CLAUDE_CONFIG_DIR` o `~/.claude` como ya hacen `adopt.js` y `adoption-check.js`. Lo edita ella a mano. No es configuración del proyecto y ningún guard lo cierra.
+2. Por cada agente del arnés, su `model` y su `effort`. Lo que el archivo no dice sale de la definición del agente, como hoy. Sin archivo, nada cambia.
+3. Lo que la persona pide en un mensaje («el reviewer en sonnet esta vez») sigue ganando para ese turno.
+4. El arnés no escribe ese archivo, salvo para crearlo con los valores de fábrica cuando ella lo pide.
+
+### Pasos, en orden
+
+**Paso 6.1 Leer el archivo** (`lib/agentes.js`). Una entrada por agente: `dev`, `test-writer`, `reviewer` y `reviewer-acotada` (la ronda acotada de revisión, que hoy va en sonnet). `model` es `haiku`, `sonnet`, `opus` o `fable`; `effort` es `low`, `medium`, `high`, `xhigh` o `max`. Un valor que no es de esos se ignora y se dice en una línea; un archivo que no parsea se ignora entero y se dice. Leerlo no lanza git ni depende del proyecto.
+
+```json
+{
+  "dev": { "model": "opus", "effort": "high" },
+  "test-writer": { "model": "sonnet", "effort": "medium" },
+  "reviewer": { "model": "opus", "effort": "high" },
+  "reviewer-acotada": { "model": "sonnet" }
+}
+```
+
+**Paso 6.2 Decirlo al lanzar.** Cada script que manda lanzar un agente dice con qué modelo y qué esfuerzo va cuando la preferencia difiere de la definición: la entrada del dev (`build.js`), las líneas `test-writer:` de `verify.js` y la línea del reviewer de `review.js`. Las skills `build`, `verify` y `review` cambian «sin `model` ni `effort`» por «pasa `model` y `effort` solo si la salida del script los trae, tal cual». Dentro de los topes de líneas.
+
+**Paso 6.3 El lanzamiento vale** (`lib/agentes.js` `check`). Un `arnes:*` que llega con el modelo y el esfuerzo del archivo de la persona vale, igual que hoy vale con los de la definición. Con otros, se sigue negando, y el motivo nombra el archivo.
+
+**Paso 6.4 Crear y mostrar.** Un modo de `lib/agentes.js` que imprime la ruta del archivo y, por agente, el modelo y el esfuerzo que van a correr y de dónde salen (su archivo o la definición), y otro que crea el archivo con los valores de fábrica si no existe. `skills/setup` y el `README.md` lo nombran en una línea.
+
+### Tests
+
+`agentes.test.js` (lectura, validación, precedencia, `check`, crear sin pisar uno que existe), los tests de `build`, `verify` y `review` (la línea con y sin preferencia), `skills-agents.test.js` (el texto de las skills). Los tests usan una carpeta de configuración de juguete por `CLAUDE_CONFIG_DIR`; nunca la de la persona.
+
+### Listo cuando
+
+- Con `{ "dev": { "model": "opus", "effort": "high" } }` en su archivo, build lanza el dev en opus con esfuerzo alto y `arnes-mod` no lo niega.
+- Sin archivo, todo corre como hoy.
+- Un valor inválido se ignora, se dice, y el agente corre con su definición.
+
+## 5. Etapa 3 (0.9.3): lo chico sin trabas
 
 Arregla H15 a H22. La persona lo dijo en la auditoría de la 0.8.8: los cambios chicos son engorrosos. La 0.8.10 trajo el carril corto y el retoque; estas son las fugas que quedaron, más las negativas falsas del guard de secretos. Son ocho arreglos sueltos, más un noveno que salió al ejecutar la etapa 1 y espera el sí de la persona: primero los que tienen la causa trazada, después los que hay que reproducir.
 
@@ -264,13 +328,15 @@ Arregla H15 a H22. La persona lo dijo en la auditoría de la 0.8.8: los cambios 
 
 **Paso 3.9 La adopción no le pide commits a la persona** (H29). Salió al ejecutar la etapa 1; falta que la persona diga si entra. Al adoptar un proyecto, init le pide commitear lo que crea: el `harness.json` nuevo, el `settings.json` con la rama base, el `.worktreeinclude` y, en una carpeta, el `git init` del repo de carpeta (`skills/init/SKILL.md`, `adopt.js`, `adoption-check.js`, `setup.js`, `issue-branch.js` `folderRepo`). Pasa una vez por proyecto, pero es git a mano sobre archivos del arnés. Hoy no hay otro camino: `ship.js` `isConfig` deja fuera la configuración sin aprobar o sin versionar, y el guard niega commitearla. Diseño por decidir: que init, con su sí, haga ese commit él mismo.
 
+**Paso 3.10 El motivo de un worktree con commits sueltos.** Salió al ejecutar la etapa 2. Cuando un repo traído tiene commits que no están en ninguna rama, `hooks/worktree-remove.js` `judgeFolder` niega salir y aconseja commitearlos con `/arnes:ship --solo-commit`. Ese consejo no sirve: ya están commiteados, lo que falta es una rama. El motivo tiene que decirle al modelo que les ponga una rama.
+
 ### Listo cuando
 
 - Un cambio de tres archivos sin zonas de riesgo, hecho después de entregar otro pedido en el mismo worktree, se planifica, se construye y se entrega sin esperar a la persona hasta la pregunta del push, y sin pasar por el revisor.
 - Las formas falsas del guard de secretos pasan, y los casos que hoy niega con razón siguen negados.
 - Cada paso marcado «reproducir primero» o «comprobar primero» tiene su `Resultado:` escrito.
 
-## 6. Etapa 4 (0.9.3): varias sesiones a la vez
+## 6. Etapa 4 (0.9.4): varias sesiones a la vez
 
 Arregla H13, H14 y H23. Le toca la decisión D2.
 

@@ -39,7 +39,7 @@ test('el Stop deja init abierto mientras vive el proceso que anotó la adopción
   const lib = JSON.stringify(path.join(h.SCRIPTS, 'lib', 'adopcion.js'));
   const child = spawn(process.execPath, ['-e', `require(${lib}).begin(${JSON.stringify(dir)}); setInterval(() => {}, 1000);`], { stdio: 'ignore' });
   try {
-    until(() => read(dir) && read(dir).pid === child.pid);
+    until(() => (read(dir) || {}).pid === child.pid);
     const r = stop(dir);
     assert.match(r.out.systemMessage, /^arnes: la adopción sigue corriendo; init queda abierto hasta que termine/);
     assert.equal(tl.prepOpen(tl.read(dir)), 'init');
@@ -81,7 +81,7 @@ test('con los hooks reales: adopt.js all --write colgado en la línea base no de
   h.run('lib/timeline.js', ['start', 'init'], { cwd: dir });
   const child = spawn(process.execPath, [path.join(h.SCRIPTS, 'adopt.js'), 'all', '--write'], { cwd: dir, stdio: 'ignore', env: { ...process.env, ...h.withPath(bin) } });
   try {
-    until(() => read(dir) && read(dir).paso === 'línea base de api');
+    until(() => (read(dir) || {}).paso === 'línea base de api');
     const r = stop(dir);
     assert.equal(r.out.decision, undefined, JSON.stringify(r.out));
     assert.match(r.out.systemMessage, /^arnes: la adopción sigue corriendo \(línea base de api\); init queda abierto/);

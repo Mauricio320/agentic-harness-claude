@@ -15,9 +15,11 @@ function markOf(repo) {
   return common ? path.join(common, 'arnes-fetch.json') : null;
 }
 
-// git fetch --quiet origin, salvo que el repo haya traído origin hace menos de maxAgeMs.
-// → { status, stderr, cached }
+// git fetch --quiet origin, salvo que el repo haya traído origin hace menos de maxAgeMs, o que el proceso
+// sea de solo leer (ARNES_SOLO_LEER=1, el modo mirar de issues.js cerrar): un fetch escribe refs, y ese
+// modo corre sobre los proyectos reales sin escribir nada (2026-12-14). → { status, stderr, cached }
 function fetchOrigin(repo, { maxAgeMs = MAX_AGE_MS, now = Date.now() } = {}) {
+  if (process.env.ARNES_SOLO_LEER === '1') return { status: 0, stderr: '', cached: true };
   const mark = markOf(repo);
   try {
     const at = Date.parse(JSON.parse(fs.readFileSync(mark, 'utf8')).at);

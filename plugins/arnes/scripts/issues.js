@@ -2,18 +2,25 @@
 // Lo que el arnés creó para cada issue y su limpieza (docs/PLAN.md §7), sobre el registro de
 // lib/issues.js en <checkout principal>/.tmp/harness/issues/<slug>.json.
 //   cerrar [<slug>...] [--write] [--con-cambios]
-//                   todo /arnes:cerrar en un comando. Sin --write mira: consulta los MR y dice, por cada
-//                   issue entregado, subido o mergeado, o con un rescate (o por los nombrados), qué
-//                   haría: cerrarlo si su MR está mergeado (close) y, si no, borrar lo que sobra
-//                   (clean); al final, lo desconocido (unknown). Con --write lo hace: recupera los
-//                   rescates (recover; con --con-cambios los descarta), cierra lo mergeado y borra lo
-//                   demás. Los otros modos son las piezas, para cuando hace falta una sola
+//                   todo /arnes:cerrar en un comando. Sin --write mira: consulta los MR, mira en git
+//                   los entregados o subidos sin MR (merged), y dice, por cada issue entregado, subido o
+//                   mergeado, o con un rescate (o por los nombrados), qué haría: cerrarlo si está
+//                   mergeado (close) y, si no, borrar lo que sobra (clean); al final, lo desconocido
+//                   (unknown). Mirar no escribe nada: ni el registro, ni refs, ni el índice, y no trae
+//                   origin; dice lo que sabe con los refs que hay. Con --write lo hace: trae origin,
+//                   anota lo mergeado, recupera los rescates (recover; con --con-cambios los descarta),
+//                   cierra lo mergeado y borra lo demás. Los otros modos son las piezas, para cuando hace
+//                   falta una sola
 //   cerrar --mergeados --write
-//                   sin preguntar: cierra los issues cuyo MR ya se mergeó (consulta cada uno cada seis
-//                   horas como mucho) y que no piden una decisión: sin rescates, sin cambios sin
-//                   commitear en su worktree, con su rama local entera en lo que se subió, y nunca el
-//                   de esta sesión. Lo corre ship.js deliver --push con el sí de la persona
-//   list [--json]   los issues registrados, con su estado y lo que sigue en disco, con su tamaño
+//                   sin preguntar: cierra los issues mergeados (su MR, que consulta cada seis horas como
+//                   mucho, o su rama vista entera en su destino en git) que no piden una decisión: sin
+//                   rescates, sin cambios sin commitear en su worktree, con su rama local entera en lo
+//                   que se subió, y nunca el de esta sesión (ni su worktree ni su plan). Lo visto en git,
+//                   solo después de una semana sin tocarse (lib/issues.js closesAt). Lo corre
+//                   ship.js deliver --push con el sí de la persona
+//   list [--json]   los issues registrados, con su estado y lo que sigue en disco, con su tamaño (tres
+//                   segundos midiendo como mucho; lo que no alcanza sale con «más de» o sin tamaño).
+//                   Solo lee, como unknown y clean sin --write
 //   clean <slug>|--actual [--write] [--con-cambios]
 //                   lo registrado para el issue: los worktrees de los sets de versiones anteriores y
 //                   sus ramas wt/, el worktree nativo, la rama del issue y los archivos (plan,
@@ -38,12 +45,22 @@
 //                   el ciclo del issue: planeado, construido, verificado, revisado, entregado, subido,
 //                   mergeado, cerrado. Los cinco primeros y entregado los anotan los scripts al pasar;
 //                   subido lo anota ship con el MR, en el repo de --repo (por defecto, el de la sesión)
-//   merged          consulta con glab o gh los MR de los issues subidos, y los mergeados pasan a mergeado
+//   merged          consulta con glab o gh los MR de los issues subidos, y los mergeados pasan a mergeado;
+//                   los entregados o subidos sin MR, o con un MR que no se pudo consultar, cuya rama (la
+//                   local y la de origin) ya está entera en su destino de origin y lleva un commit que el
+//                   issue anotó, pasan a mergeado «visto en git» (lib/issues.js landed), con un fetch por repo;
+//                   y lo visto en git cuya rama recibió después commits que no llegaron vuelve a subido
 //   close <slug> [--write]
-//                   cierra un issue mergeado (su MR, o el merge local): trae la rama por defecto de cada
+//                   cierra un issue mergeado (su MR, el merge local, o su rama vista en git, que se
+//                   vuelve a mirar antes de borrar nada): trae la rama por defecto de cada
 //                   repo con fast-forward, borra la rama del issue local y remota, borra lo registrado
-//                   como clean, y lo marca cerrado. Sin --write dice qué haría. Nunca desde dentro del
-//                   worktree del issue: se cierra desde el checkout principal
+//                   como clean, y lo marca cerrado. Sin --write dice qué haría, sin escribir nada, y es lo
+//                   que hace. Nunca
+//                   desde dentro del worktree del issue: se cierra desde el checkout principal. La rama
+//                   de origin se borra solo con un MR mergeado: la de lo visto en git se queda. Nunca se
+//                   borra, ni local ni en origin, una rama a la que llega trabajo (main, master, develop,
+//                   la rama destino o por defecto de un workspace, la de origin/HEAD, la de un «push a
+//                   <rama>») ni la que registró otro issue sin cerrar
 // --actual es el issue del plan de la corrida.
 // Exit: 0 hecho · 1 algo se queda o no se pudo (dice qué) · 2 uso inválido, sin manifiesto o sin issue
 
@@ -118,6 +135,9 @@ function foreign(f, slug) {
 // primero: se paran antes de borrar nada. → [{ what, label, size, action, why, run, done }]
 function plan(project, r, conCambios = false) {
   const main = loadProject(I.mainRoot(project)) || project;
+  // Una rama a la que llega trabajo no se borra por ningún camino, tampoco la de un worktree (2026-12-14).
+  // Ni la que registró otro pedido que no está cerrado.
+  const guarded = (repo, branch) => I.targetsOf(main, repo).has(branch) || I.list(project).some((o) => o.slug !== r.slug && o.state !== 'cerrado' && (o.branches || []).some((x) => x.branch === branch && key(x.repo) === key(repo)));
   const items = [];
   for (const f of appFiles(r)) {
     let s = null;
@@ -140,13 +160,17 @@ function plan(project, r, conCambios = false) {
       const slug = e.branch.split('/').pop();
       items.push(ahead.length
         ? { what: 'carpeta', label: `${posix(s.path)} (rama ${e.branch})`, at: s.path, why: `tiene ${ahead.length} commit(s) sin integrar en ${e.target}` }
-        : { what: 'carpeta', label: `${posix(s.path)} (rama ${e.branch})`, at: s.path, action: 'se borra con su rama', run: () => ledger.close(main, slug) });
+        : exists(s.path) && rescate.loose(s.path)
+          ? { what: 'carpeta', label: `${posix(s.path)} (rama ${e.branch})`, at: s.path, why: rescate.LOOSE }
+          : { what: 'carpeta', label: `${posix(s.path)} (rama ${e.branch})`, at: s.path, action: 'se borra con su rama', run: () => ledger.close(main, slug) });
     } else if (ws && refExists(ws.gitRoot, `refs/heads/${s.branch}`)) {
       const target = (e && e.target) || mergeTargets(ws.gitRoot, ws.defaultBranch).branch;
       const ahead = unmerged(ws.gitRoot, s.branch, [target]) || [];
       items.push(ahead.length
         ? { what: 'rama', label: `${s.branch} en ${ws.name}`, size: 0, why: `tiene ${ahead.length} commit(s) sin integrar en ${target}` }
-        : { what: 'rama', label: `${s.branch} en ${ws.name}`, size: 0, action: 'se borra: ya está integrada', run: () => git(ws.gitRoot, ['branch', '-d', s.branch]) });
+        : guarded(ws.gitRoot, s.branch)
+          ? { what: 'rama', label: `${s.branch} en ${ws.name}`, size: 0, why: 'a ella llega el trabajo, nunca se borra' }
+          : { what: 'rama', label: `${s.branch} en ${ws.name}`, size: 0, action: 'se borra: ya está integrada', run: () => git(ws.gitRoot, ['branch', '-d', s.branch]) });
     }
   }
   const w = r.worktree;
@@ -157,15 +181,20 @@ function plan(project, r, conCambios = false) {
     // configuración en un worktree (2026-12-14, lib/ajustes.js), y saltar la copia vieja no la salvaba
     // cuando el principal avanzaba: quedaba como trabajo y frenaba el cierre.
     const own = rescate.dirtyIn(w.path, ledger.liveLinks(w.path));
-    const kept = nested.map((x) => [x, rescate.dirtyIn(x.path, [...ledger.liveLinks(x.path), ...carpeta.ownOf(x)])]).filter(([, d]) => d.length);
-    const lost = kept.map(([x, d]) => `${path.basename(x.repo)} tiene ${d.length} archivo(s) sin commitear (${d.slice(0, 3).join(', ')})`).join(' y ');
+    // Un HEAD suelto con commits que ninguna rama alcanza se perdería al borrar (2026-12-14): el del worktree
+    // se queda siempre, como sus cambios sin commitear; el de un repo traído, como los de ese repo, se pierde
+    // solo con conCambios.
+    const head = rescate.loose(w.path);
+    const kept = nested.map((x) => [x, rescate.dirtyIn(x.path, [...ledger.liveLinks(x.path), ...carpeta.ownOf(x)]), rescate.loose(x.path)]).filter(([, d, c]) => d.length || c);
+    const lost = kept.map(([x, d, c]) => `${path.basename(x.repo)} ${[d.length && `tiene ${d.length} archivo(s) sin commitear (${d.slice(0, 3).join(', ')})`, c && rescate.LOOSE].filter(Boolean).join(' y ')}`).join(' y ');
     const lock = lockOf(w.main, w.path);
     if (here(w.path)) items.push({ what: 'carpeta', label: `${posix(w.path)} (el worktree de esta sesión)`, at, action: 'se borra saliendo de él', exit: true });
     else if (lockWhy(lock)) items.push({ what: 'carpeta', label: posix(w.path), at, why: lockWhy(lock) });
     else if (tenant(project, r)) items.push({ what: 'carpeta', label: posix(w.path), at, why: `lo usa también ${tenant(project, r).slug}, que ${tenant(project, r).state === 'subido' ? 'espera su MR' : 'sigue en curso'}`, shared: true });
     else if (own.length) items.push({ what: 'carpeta', label: posix(w.path), at, why: `tiene cambios sin commitear (${own.slice(0, 3).join(', ')})` });
+    else if (head) items.push({ what: 'carpeta', label: posix(w.path), at, why: rescate.LOOSE });
     else if (kept.length && !conCambios) items.push({ what: 'carpeta', label: posix(w.path), at, why: `${lost}; se borra solo si dices que esos cambios se pierden`, dirty: true });
-    else items.push({ what: 'carpeta', label: posix(w.path), at, action: `${kept.length ? `se borra, y se pierde lo que ${lost.replace(/ tiene /g, ' tenía ')}` : 'se borra'}${lock ? `; estaba bloqueado por un proceso que ya no existe (${lock.pid}), y se desbloquea` : ''}`, run: () => removeNative(w, (r.branches || []).some((b) => b.branch === w.branch), conCambios) });
+    else items.push({ what: 'carpeta', label: posix(w.path), at, action: `${kept.length ? `se borra, y se pierde lo que ${lost.replace(/ tiene /g, ' tenía ')}` : 'se borra'}${lock ? `; estaba bloqueado por un proceso que ya no existe (${lock.pid}), y se desbloquea` : ''}`, run: () => removeNative(w, (r.branches || []).some((b) => b.branch === w.branch) || guarded(w.main, w.branch), conCambios) });
   }
   // La rama del worktree de carpeta que se borró por fuera: Claude Code la habría borrado con él. Sin
   // commits propios se borra, salvo que quede trabajo rescatado de ese worktree por recuperar.
@@ -176,6 +205,7 @@ function plan(project, r, conCambios = false) {
     const label = `${w.branch} en ${path.basename(w.main)} (la del worktree ${w.name}, que ya no existe)`;
     if (open) items.push({ what: 'rama', label, size: 0, why: 'está abierta en otro worktree' });
     else if (own.length) items.push({ what: 'rama', label, size: 0, why: `tiene ${own.length} commit(s) propios` });
+    else if (guarded(w.main, w.branch)) items.push({ what: 'rama', label, size: 0, why: 'a ella llega el trabajo, o la usa otro pedido' });
     else if (saved.some((x) => x.name === w.name) && !conCambios) items.push({ what: 'rama', label, size: 0, why: 'hasta recuperar o descartar el trabajo rescatado de ese worktree' });
     else items.push({ what: 'rama', label, size: 0, action: 'se borra: no tiene commits propios', run: () => (git(w.main, ['worktree', 'prune']), git(w.main, ['branch', '-D', w.branch])) });
   }
@@ -188,7 +218,9 @@ function plan(project, r, conCambios = false) {
     else items.push({ what: 'rescate', label, size: 0, why: `guarda ${files} que quedaron sin su worktree; se recupera en un worktree nuevo, o se descarta solo si dices que esos cambios se pierden`, dirty: true });
   }
   for (const b of r.branches || []) {
-    if (refExists(b.repo, `refs/heads/${b.branch}`)) items.push({ what: 'rama', label: `${b.branch} en ${path.basename(b.repo)}`, size: 0, why: 'es la rama del issue: se borra al cerrar, cuando su MR esté mergeado' });
+    // Sin MR también se cierra, cuando la rama llega a su destino; y una rama de destino nunca (2026-12-14).
+    const when = I.targetsOf(main, b.repo).has(b.branch) ? 'a ella llega el trabajo, nunca se borra' : `es la rama del issue: se borra al cerrar, cuando ${(r.mr || []).length ? 'su MR esté mergeado' : 'llegue a su destino'}`;
+    if (refExists(b.repo, `refs/heads/${b.branch}`)) items.push({ what: 'rama', label: `${b.branch} en ${path.basename(b.repo)}`, size: 0, why: when });
   }
   for (const f of r.files || []) {
     if (!exists(f) || foreign(f, r.slug)) continue;
@@ -221,6 +253,8 @@ function linksIn(dir, depth = 3) {
 function removeNative(w, isIssueBranch, conCambios = false) {
   const lock = lockOf(w.main, w.path);
   if (lockWhy(lock)) return { status: 1, stderr: lockWhy(lock) };
+  // git worktree remove --force no mira los commits de un HEAD suelto (2026-12-14).
+  if (rescate.loose(w.path)) return { status: 1, stderr: rescate.LOOSE };
   const pending = carpeta.dematerialize(w.path, { force: conCambios, check: true });
   if (pending.refused.length) return { status: 1, stderr: pending.refused.join('; ') };
   const alive = apps.blocking(apps.stopUnder(w.path));
@@ -246,14 +280,31 @@ function removeNative(w, isIssueBranch, conCambios = false) {
   return rm;
 }
 
+// El tamaño de lo que se muestra, con un tope para todo el proceso: SIZE_MS midiendo, sumado entre todo lo
+// medido; pasado el tope, lo que falta sale con «más de» lo medido, o sin tamaño. Un worktree de una
+// carpeta trae los repos enteros adentro, y /arnes:cerrar tiene que responder en segundos con 40 worktrees
+// (H12, 2026-12-14). Nunca entra en un enlace.
+const SIZE_MS = 3000;
+let spent = 0;
+function sized(p) {
+  const left = SIZE_MS - spent;
+  if (left <= 0) return { bytes: 0, whole: false };
+  const t = Date.now();
+  const m = I.measure(p, t + left);
+  spent += Date.now() - t;
+  return m;
+}
+const sizeText = (m) => (!m.bytes ? '' : m.whole ? I.human(m.bytes) : `más de ${I.human(m.bytes)}`);
+
 function show(items) {
   let total = 0;
+  let whole = true;
   for (const i of items) {
-    const size = i.at ? I.sizeOf(i.at) : 0;
-    if (i.action) total += size;
-    console.log(`- ${i.what} ${i.label}${size ? ` · ${I.human(size)}` : ''} · ${i.action || `se queda: ${i.why}`}`);
+    const m = i.at ? sized(i.at) : { bytes: 0, whole: true };
+    if (i.action) [total, whole] = [total + m.bytes, whole && m.whole];
+    console.log(`- ${i.what} ${i.label}${sizeText(m) ? ` · ${sizeText(m)}` : ''} · ${i.action || `se queda: ${i.why}`}`);
   }
-  console.log(`se liberan ${I.human(total)}`);
+  console.log(whole || total ? `se liberan ${whole ? '' : 'más de '}${I.human(total)}` : 'no alcancé a medir cuánto se libera');
 }
 
 // Recupera los rescates del issue que quedaron sin su worktree, cada uno en un worktree nuevo de su repo.
@@ -367,7 +418,8 @@ const sharing = (project, r) => I.list(project).filter((o) => o.slug !== r.slug 
 //   cierra con él (un ajuste commiteado sin subir que el pedido siguiente subió en la misma rama). También
 //   el que quedó a medias hace más de una semana: un plan al que se le cambió el título deja su registro
 //   viejo para siempre, y con él no cerraría nunca el worktree.
-const STALE_MS = 7 * 24 * 60 * 60 * 1000;
+// La semana vive en lib/issues.js: es también lo que espera el cierre sin preguntar de lo visto en git.
+const { STALE_MS } = I;
 const early = (o) => !['entregado', 'subido', 'mergeado'].includes(o.state);
 const recent = (o) => Date.now() - Date.parse(o.updatedAt || o.createdAt || 0) < STALE_MS;
 const holds = (o) => o.state === 'subido' || (early(o) && recent(o));
@@ -397,23 +449,37 @@ const mrMain = (r, m) => {
 // después del merge a escribir /arnes:cerrar, y nadie volvía (22 worktrees abiertos en renova365 y 10 en
 // academico el 2026-11-19). Se queda para /arnes:cerrar lo que pide una decisión: un rescate, cambios
 // sin commitear en su worktree, commits que no se subieron o el issue de esta sesión. → los que cerró
-function mergeados(project) {
+// El pedido de esta sesión visto en git tampoco: una subida directa («push a dev») llega a su destino en el
+// mismo push, y cerrarlo ahí borraba su plan y su rama mientras la persona sigue en ella (revisión,
+// 2026-12-14). Con MR no hace falta: nadie lo mergea en la misma entrega.
+// Y lo visto en git de cualquier sesión espera una semana sin tocarse (I.closesAt): la persona vuelve a su
+// worktree para un retoque o para el pedido siguiente, y no puede desaparecer a los minutos (2026-12-14).
+// Con su sí, cerrar --write y close --write no esperan.
+function mergeados(project, { now = new Date() } = {}) {
   I.refreshMerged(project, { max: 5 });
+  const mine = (I.current(project) || {}).slug;
   const done = [];
-  for (const r of I.list(project).filter((x) => x.state === 'mergeado')) {
+  for (const r of I.list(project).filter((x) => x.state === 'mergeado' && !(I.seenInGit(x) && (x.slug === mine || I.closesAt(x) > now)))) {
     if (rescuesOf(project, r).length || waiting(project, r).length || leftovers(project, r).some((i) => i.exit || i.why)) continue;
     const log = console.log;
-    console.log = () => {};
+    const said = [];
+    console.log = (...a) => said.push(a.join(' '));
     let status = 1;
     try {
       status = close(project, r.slug, true);
     } finally {
       console.log = log;
     }
-    if (status === 0) done.push(r.slug);
+    if (status === 0) done.push({ slug: r.slug, seen: I.seenInGit(r), kept: said.filter((l) => / se queda: /.test(l) && !/ de origin se queda: /.test(l)) });
   }
-  for (const s of done) console.log(`${s}: su MR ya estaba mergeado; quedó cerrado (su rama borrada y la rama por defecto al día)`);
-  return done;
+  // Una línea por pedido, y lo que se quedó; sin el detalle de cada paso. Lo visto en git deja la rama de
+  // origin, y la línea lo dice.
+  for (const d of done) {
+    const branch = d.kept.length ? 'la rama por defecto al día' : 'su rama borrada y la rama por defecto al día';
+    console.log(d.seen ? `${d.slug}: su rama ya estaba en su destino; quedó cerrado (la rama de origin no se toca)` : `${d.slug}: su MR ya estaba mergeado; quedó cerrado (${branch})`);
+    for (const k of d.kept) console.log(k);
+  }
+  return done.map((d) => d.slug);
 }
 
 // Cierra un issue mergeado, desde el checkout principal. Con conCambios, también con commits sin subir en
@@ -430,18 +496,32 @@ function close(project, slug, write, conCambios = false) {
     return 1;
   }
   let merged = r.state === 'mergeado';
+  // Lo que se vio en git se vuelve a mirar al cerrar, con origin traído en este proceso: lo que alguien
+  // empujó después a la rama, o lo que se vio con refs viejos, no se borra (2026-12-14, H9).
+  const seen = merged && I.seenInGit(r);
+  // Si su rama recibió commits que no llegaron, vuelve a subido y sigue el camino de lo subido sin MR: se
+  // quedaba mergeado para siempre, sin cerrarse (2026-12-14). Mirar no lo anota: lo dice en memoria.
+  if (seen && I.away(project, r)) {
+    I.setState(project, 'subido', I.LEFT, slug);
+    console.log(`${slug}: no lo cierro: su rama ya no está entera en su destino; vuelve a subido`);
+    return 1;
+  }
+  if (seen && !I.landed(project, r)) {
+    console.log(`${slug}: no lo cierro: no pude ver en git que su rama siga entera en su destino`);
+    return 1;
+  }
   if (!merged && (r.mr || []).length) {
     const states = I.mrStates(r);
     merged = states.every((s) => s === 'merged');
     if (merged) I.setState(project, 'mergeado', 'MR mergeado', slug);
     else console.log(`${slug}: el MR ${r.mr.map((m) => m.ref).join(', ')} no está mergeado (${states.map((s) => s || 'no se pudo consultar').join(', ')}); no lo cierro`);
-  } else if (!merged) console.log(`${slug}: no tiene un MR registrado ni un merge local; no lo cierro`);
+  } else if (!merged) console.log(`${slug}: no tiene un MR registrado, y su rama todavía no está entera en su destino; no lo cierro`);
   if (!merged) return 1;
   const localMerge = (r.states || []).some((s) => s.state === 'mergeado' && /local/.test(s.detail || ''));
   // Las cabezas de los MR mergeados, cuando el host las da: lo que haya en la rama de origin más allá de
   // ellas (un commit subido a mano después del merge) no estaba en ningún MR.
   let heads = [];
-  if (write && !localMerge && (r.mr || []).length) {
+  if (write && !localMerge && !seen && (r.mr || []).length) {
     const infos = I.mrInfos(r);
     const states = infos.map((i) => i.state);
     heads = infos.map((i) => i.head).filter(Boolean);
@@ -452,6 +532,7 @@ function close(project, slug, write, conCambios = false) {
   }
   const main = loadProject(I.mainRoot(project)) || project;
   const users = waiting(project, r);
+  const riders = along(project, r);
   const steps = [];
   const kept = [];
   const blocked = [];
@@ -471,10 +552,22 @@ function close(project, slug, write, conCambios = false) {
       kept.push(`${name}: la rama ${b.branch} se queda: la usa también ${user.slug}, que ${user.state === 'subido' ? 'espera su MR' : 'sigue en curso'}`);
       continue;
     }
+    // Una rama a la que llega trabajo (main, develop, la rama destino, la de un «push a dev») no es la de un
+    // pedido, aunque esté registrada como suya: no se borra ni aquí ni en origin. Y la rama que registró otro
+    // pedido sin cerrar tampoco, salvo los que cierran con este (riders). Revisión de la etapa 2, 2026-12-14.
+    if (I.targetsOf(main, b.repo).has(b.branch)) {
+      kept.push(`${name}: la rama ${b.branch} se queda: a ella llega el trabajo, nunca se borra`);
+      continue;
+    }
+    const other = sharing(project, r).find((o) => o.branches.some((x) => sameBranch(x, b)) && !riders.some((x) => x.slug === o.slug));
+    if (other) {
+      kept.push(`${name}: la rama ${b.branch} se queda: la usa también ${other.slug}, que no está cerrado`);
+      continue;
+    }
     // El MR de este repo no quedó registrado (no abrió y se pegó a mano): que se mergeara el de otro repo
     // no dice nada de esta rama. Solo se borra si todo lo suyo ya está en la rama por defecto.
     // --con-cambios acepta perder lo que no se commiteó o no se subió, no lo que está subido en una rama sin MR.
-    const unknown = localMerge || (r.mr || []).some((m) => key(mrMain(r, m)) === key(b.repo)) ? 0 : outside(b, def);
+    const unknown = localMerge || seen || (r.mr || []).some((m) => key(mrMain(r, m)) === key(b.repo)) ? 0 : outside(b, def);
     if (unknown) {
       blocked.push(unknown < 0 ? `${name}: no encuentro la rama por defecto ${def}, y sin ella no sé si lo de ${b.branch} ya está adentro` : `${name}: la rama ${b.branch} no tiene un MR registrado y lleva ${unknown} commit(s) que no están en ${def}`);
       continue;
@@ -491,7 +584,11 @@ function close(project, slug, write, conCambios = false) {
     else if (busy) blocked.push(`${name}: la rama ${b.branch} está abierta en el checkout principal, con cambios sin commitear`);
     if (ahead || open || busy) continue;
     const local = () => refExists(b.repo, `refs/heads/${b.branch}`);
-    if (local()) {
+    // Lo visto en git no le cambia la rama al checkout principal: sin un MR que lo diga, esa rama puede ser
+    // la que la persona sigue usando ahí, como al subir directo a otra rama desde el checkout (2026-12-14).
+    const atMain = worktreeList(b.repo).some((x) => x.branch === b.branch && key(x.path) === key(b.repo));
+    if (seen && atMain) kept.push(`${name}: la rama ${b.branch} se queda: está abierta en el checkout principal`);
+    else if (local()) {
       steps.push({ repo: name, label: `${name}: borro la rama ${b.branch}`, run: () => {
         const at = worktreeList(b.repo).find((x) => x.branch === b.branch);
         if (at && key(at.path) === key(b.repo)) {
@@ -501,15 +598,22 @@ function close(project, slug, write, conCambios = false) {
         return git(b.repo, ['branch', '-D', b.branch]);
       } });
     }
-    const there = remote ? firstLine(git(b.repo, ['ls-remote', 'origin', `refs/heads/${b.branch}`]).stdout).split(/\s+/)[0] : '';
+    // En el modo mirar no se consulta origin: vale lo que dicen sus refs.
+    const there = !remote ? '' : I.readOnly() ? git(b.repo, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${b.branch}`]).stdout.trim() : firstLine(git(b.repo, ['ls-remote', 'origin', `refs/heads/${b.branch}`]).stdout).split(/\s+/)[0];
     const sent = (r.pushed || []).find((p) => sameBranch(p, b));
     const inDefault = () => there && git(b.repo, ['merge-base', '--is-ancestor', there, `refs/remotes/origin/${def}`]).status === 0;
-    const later = there && !conCambios && ((sent && sent.sha !== there) || (heads.length && !heads.includes(there))) && (fetchOrigin(b.repo), !inDefault());
+    // Lo visto en git no tiene un MR que diga qué se mergeó: la rama de origin se borra solo si lo que
+    // tiene ahora está entero en su destino (un squash no la deja como ancestro), aun con --con-cambios.
+    const later = there && (seen ? !I.arrived(main, r, b, there) : !conCambios && ((sent && sent.sha !== there) || (heads.length && !heads.includes(there))) && (fetchOrigin(b.repo), !inDefault()));
     if (later) {
       blocked.push(`${name}: la rama ${b.branch} de origin tiene commits posteriores a lo que se mergeó`);
       continue;
     }
-    if (there) {
+    // Sin un MR mergeado no hay señal de que la rama de origin sea solo de este pedido: puede ser una rama
+    // compartida que el equipo sigue usando. Lo visto en git deja la de origin; se borra solo con el MR
+    // (revisión de la etapa 2, 2026-12-14).
+    if (there && seen) kept.push(`${name}: la rama ${b.branch} de origin se queda: sin un MR fusionado puede ser de más gente`);
+    else if (there) {
       steps.push({ repo: name, label: `${name}: borro la rama ${b.branch} de origin`, run: () => (local() ? { status: 1, stderr: 'la rama local sigue ahí' } : git(b.repo, ['push', '--quiet', 'origin', '--delete', b.branch])) });
     }
   }
@@ -524,19 +628,22 @@ function close(project, slug, write, conCambios = false) {
   // no cierra con eso en disco, porque cerrado ya no vuelve a salir en ninguna lista y quedaría huérfano.
   const stays = items.filter((i) => ['carpeta', 'rescate'].includes(i.what) && (i.why || i.exit));
   if (theirs && exists(r.worktree.path)) kept.push(`el worktree ${r.worktree.name} se queda: lo usa también ${theirs.slug}, que ${theirs.state === 'subido' ? 'espera su MR' : 'sigue en curso'}`);
-  const riders = along(project, r);
+  // Antes de mirar: lo que mirar dice que hará es lo que hace --write. Mirar listaba «borro la rama…» de un
+  // pedido con cambios sin commitear en su worktree, que después no se cerraba (revisión, 2026-12-14).
+  if (stays.length) {
+    for (const i of stays) console.log(`se queda ${i.what} ${i.label}: ${i.why || 'es el worktree de esta sesión'}`);
+    console.log(`${slug}: no lo cierro mientras eso siga ahí`);
+    return 1;
+  }
   if (!write) {
     console.log(`${slug} · mergeado: al cerrar`);
+    const wait = I.closesAt(r);
+    if (wait > Date.now()) console.log(`- se cierra solo desde el ${I.dayOf(wait)}, o ahora con tu sí`);
     for (const s of steps) console.log(`- ${s.label}`);
     for (const k of kept) console.log(`- ${k}`);
     for (const o of riders) console.log(`- ${o.slug} cierra con él: ${o.state === 'entregado' ? 'su trabajo viajó en la misma rama' : 'quedó a medias en la misma rama hace más de una semana'}`);
     show(items);
     return 0;
-  }
-  if (stays.length) {
-    for (const i of stays) console.log(`se queda ${i.what} ${i.label}: ${i.why || 'es el worktree de esta sesión'}`);
-    console.log(`${slug}: no lo cierro mientras eso siga ahí`);
-    return 1;
   }
   let failed = false;
   for (const i of items.filter((x) => x.run)) {
@@ -574,8 +681,9 @@ function close(project, slug, write, conCambios = false) {
 // Todo el cierre en un comando: mirar (sin write) o hacer, sobre los issues nombrados o sobre los que
 // tienen algo por cerrar o borrar. Antes eran list, y un close, un clean y a veces un recover por issue.
 function cerrar(project, slugs, write, conCambios) {
-  // Al hacer no se vuelve a consultar: mirar ya anotó los mergeados, y close consulta el suyo si hace falta.
-  if (!write) I.refreshMerged(project, { force: true, max: 50 });
+  // Mirar y hacer consultan los dos: desde el 2026-12-14 mirar no escribe nada (main pone el modo de solo
+  // leer), así que ya no deja anotado lo mergeado para cuando se hace.
+  I.refreshMerged(project, { force: true, max: 50 });
   for (const s of slugs) if (!I.readIssue(project, s)) die(`issues: no hay registro del issue ${s}`);
   const due = slugs.length
     ? slugs.map((s) => I.readIssue(project, s))
@@ -599,20 +707,27 @@ function cerrar(project, slugs, write, conCambios) {
     failed = clean(project, r.slug, write, conCambios) !== 0 || failed;
   }
   if (write) return failed ? 1 : 0;
-  for (const p of unknown(project)) console.log(`no lo conozco: ${posix(p)} · ${I.human(I.sizeOf(p))}; decide tú si se borra`);
+  for (const p of unknown(project)) console.log(strange(p));
   if (due.length) console.log('siguiente: con el sí de la persona, cerrar --write lo hace todo, y cerrar <issue>... --write solo esos; --con-cambios solo si dijo que esos cambios se pierden');
   return 0;
 }
 
+function strange(p) {
+  const t = sizeText(sized(p));
+  return `no lo conozco: ${posix(p)}${t ? ` · ${t}` : ''}; decide tú si se borra`;
+}
+
+// list corre como solo leer (main): los rescates de un repo se leen una vez y no una por issue (lib/exec.js
+// recuerda cada git). Con 40 issues y 15 rescates eran 640 git y 13 s (H12, 2026-12-14).
 function listAll(project, json) {
   const all = I.list(project).sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
   if (json) return console.log(JSON.stringify(all, null, 2));
   if (!all.length) return console.log('sin issues registrados');
   for (const r of all) {
     const live = [...(r.sets || []).map((s) => s.path), ...(r.worktree ? [r.worktree.path] : []), ...(r.files || [])].filter(exists);
-    const size = live.reduce((t, p) => t + I.sizeOf(p), 0);
+    const m = live.map(sized).reduce((a, x) => ({ bytes: a.bytes + x.bytes, whole: a.whole && x.whole }), { bytes: 0, whole: true });
     const saved = rescuesOf(project, r).length;
-    console.log(`${r.slug} · ${r.state || 'sin estado'} · ${live.length ? `${live.length} cosa(s) en disco, ${I.human(size)}` : 'nada en disco'}${saved ? ` · ${saved} rescate(s) de trabajo sin commitear sin su worktree` : ''}`);
+    console.log(`${r.slug} · ${r.state || 'sin estado'} · ${live.length ? `${live.length} cosa(s) en disco${sizeText(m) ? `, ${sizeText(m)}` : ''}` : 'nada en disco'}${saved ? ` · ${saved} rescate(s) de trabajo sin commitear sin su worktree` : ''}`);
   }
 }
 
@@ -629,6 +744,9 @@ function main() {
   if (o.help) help(__filename);
   const usage = 'uso: issues.js cerrar [<slug>...] [--write] [--con-cambios] | cerrar --mergeados --write | list [--json] | clean <slug>|--actual [--write] [--con-cambios] | recover <slug> | unknown | state <slug>|--actual <estado> [--mr <ref>] [--repo <ruta>] | merged | close <slug> [--write]';
   const [mode, ...pos] = args.positionals;
+  // El modo de solo leer lo pone este proceso cuando mira, nunca se hereda: heredado en un cierre que borra,
+  // el registro no anotaría lo cerrado, no se traería origin y git repetiría respuestas viejas (2026-12-14).
+  delete process.env[I.READ_ONLY];
   const project = requireProject();
   if (mode === 'cerrar') {
     if (o.actual || o.json || o.mr || o.repo || (o['con-cambios'] && !o.write)) die(usage);
@@ -637,6 +755,10 @@ function main() {
       if (!mergeados(project).length) console.log('ningún issue mergeado que se pueda cerrar sin preguntar');
       process.exit(0);
     }
+    // Mirar corre también sobre los proyectos reales de la persona y no escribe nada: el registro queda en
+    // memoria (lib/issues.js), no se trae origin (lib/fetch.js), y git no refresca el índice al mirar el
+    // estado de un worktree (GIT_OPTIONAL_LOCKS).
+    if (!o.write) Object.assign(process.env, { [I.READ_ONLY]: '1', GIT_OPTIONAL_LOCKS: '0' });
     process.exit(cerrar(project, pos, o.write, o['con-cambios']));
   }
   if (o.mergeados) die(usage);
@@ -658,6 +780,8 @@ function main() {
   }
   if (mode === 'close') {
     if (pos.length !== 1 || o.actual) die(usage);
+    // Sin --write también mira: no escribe nada, como cerrar (2026-12-14).
+    if (!o.write) Object.assign(process.env, { [I.READ_ONLY]: '1', GIT_OPTIONAL_LOCKS: '0' });
     process.exit(close(project, pos[0], o.write));
   }
   if (mode === 'recover') {
@@ -667,11 +791,13 @@ function main() {
   const [arg, extra] = pos;
   if (extra || !['list', 'clean', 'unknown'].includes(mode) || (mode === 'clean') === !(arg || o.actual) || (arg && o.actual)) die(usage);
   if ((o.write && mode !== 'clean') || (o.json && mode !== 'list') || o.mr || o.repo) die(usage);
+  // list, unknown y clean sin --write solo leen: con el modo de solo leer, cada git se corre una vez.
+  if (!o.write) Object.assign(process.env, { [I.READ_ONLY]: '1', GIT_OPTIONAL_LOCKS: '0' });
   if (mode === 'list') return listAll(project, o.json);
   if (mode === 'unknown') {
     const u = unknown(project);
     if (!u.length) return console.log('nada que no conozca');
-    for (const p of u) console.log(`no lo conozco: ${posix(p)} · ${I.human(I.sizeOf(p))}; decide tú si se borra`);
+    for (const p of u) console.log(strange(p));
     return;
   }
   const slug = arg || (I.current(project) || {}).slug;

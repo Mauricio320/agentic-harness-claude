@@ -328,8 +328,11 @@ function dematerialize(dir, { force = false, check = false } = {}) {
   if (!f) return { refused: [], lines: [] };
   const state = readState(f.project);
   const live = state.repos.filter((r) => r.status === 'vivo');
-  const dirty = live.map((e) => [e, dirtyOf(e)]).filter(([, d]) => d.length);
-  if (dirty.length && !force) return { refused: dirty.map(([e, d]) => `${path.basename(e.repo)} tiene ${d.length} archivo(s) sin commitear (${short(d)})`), lines: [] };
+  // Un repo en HEAD suelto con commits que ninguna rama alcanza los perdería como lo sin commitear: se
+  // niega igual, y con force se pierden igual (2026-12-14).
+  const dirty = live.map((e) => [e, dirtyOf(e), fs.existsSync(e.path) && rescate.loose(e.path)]).filter(([, d, c]) => d.length || c);
+  const what = (d, c) => [d.length && `${d.length} archivo(s) sin commitear (${short(d)})`, c && rescate.LOOSE.replace(/^tiene /, '')].filter(Boolean).join(' y ');
+  if (dirty.length && !force) return { refused: dirty.map(([e, d, c]) => `${path.basename(e.repo)} tiene ${what(d, c)}`), lines: [] };
   if (check) return { refused: [], lines: [] };
   const refused = [];
   const out = [];
@@ -345,7 +348,8 @@ function dematerialize(dir, { force = false, check = false } = {}) {
     writeState(f.project, state);
     const n = unpushed(e);
     const lost = dirty.find(([x]) => x === e);
-    out.push(`${path.basename(e.repo)}: quité su worktree${lost ? `, con sus ${lost[1].length} archivo(s) sin commitear` : ''}; la rama ${e.branch} queda en el repo${n ? ` con ${n} commit(s) sin subir` : ''}`);
+    const gone = lost && [lost[1].length && `sus ${lost[1].length} archivo(s) sin commitear`, lost[2] && 'sus commits que no estaban en ninguna rama'].filter(Boolean).join(' y ');
+    out.push(`${path.basename(e.repo)}: quité su worktree${gone ? `, con ${gone}` : ''}; la rama ${e.branch} queda en el repo${n ? ` con ${n} commit(s) sin subir` : ''}`);
   }
   if (!refused.length) {
     state.links = (state.links || []).filter((l) => unlink(l));

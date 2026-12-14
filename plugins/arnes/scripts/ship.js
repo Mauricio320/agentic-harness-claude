@@ -1013,7 +1013,10 @@ function deliverPush(project, say, keep = false, opts = {}) {
     const how = target ? `push a ${target}, sin MR` : 'push sin MR';
     I.setState(project, 'subido', how);
     finish(project, d, 'ok', how, say);
-    say('lo que se creó para este issue se queda: la entrega va sin MR, y el worktree sigue para un retoque o el próximo pedido; /arnes:cerrar lo borra cuando la persona quiera');
+    // Desde la 0.9.1 lo subido sin MR se cierra solo cuando su rama llega a su destino (lib/issues.js landed),
+    // en una entrega que no sea la suya (issues.js mergeados) y después de una semana sin tocarse
+    // (lib/issues.js closesAt); antes no se cerraba nunca (2026-12-14).
+    say('lo que se creó para este issue se queda: la entrega va sin MR, y el worktree sigue para un retoque o el próximo pedido; con su rama en su destino y una semana sin tocarlo, se cierra solo en otra entrega, o antes con /arnes:cerrar');
     say(issues(['cerrar', '--mergeados', '--write']).replace(/^ningún issue mergeado.*$/m, ''));
     return 0;
   }
