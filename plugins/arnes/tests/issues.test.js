@@ -114,13 +114,19 @@ test('el worktree nativo registrado se borra quitando antes sus enlaces; el de l
   assert.ok(isLink(path.join(wt, 'node_modules')));
   h.write(wt, '.tmp/harness/plan.md', PLAN);
   assert.equal(h.run('issue-branch.js', ['create'], { cwd: wt }).status, 0);
-  fs.appendFileSync(path.join(dir, '.claude', 'harness.json'), '\n');
-  fs.copyFileSync(path.join(dir, '.claude', 'harness.json'), path.join(wt, '.claude', 'harness.json'));
-  assert.match(h.git(wt, 'status', '--porcelain'), /M \.claude\/harness\.json/);
+  // Desde la 0.9.0 (2026-12-14) el arnés no copia el .claude/harness.json al worktree: no hay nada que
+  // quitar antes de ExitWorktree.
+  assert.equal(h.git(wt, 'status', '--porcelain'), '');
   assert.match(issues(wt, 'clean', 'cobros').stdout, /el worktree de esta sesión\) · .* · se borra saliendo de él/);
   const inWt = issues(wt, 'clean', 'cobros', '--write');
   assert.match(inWt.stdout, /falta carpeta .*sal de él con ExitWorktree/);
-  assert.equal(h.git(wt, 'status', '--porcelain'), '', 'la copia llevada de .claude/harness.json se quita antes de ExitWorktree');
+  assert.equal(h.git(wt, 'status', '--porcelain'), '');
+  // Uno cambiado aquí es de la persona: cuenta como cualquier archivo, y el worktree se queda.
+  fs.appendFileSync(path.join(wt, '.claude', 'harness.json'), '\n');
+  const kept = issues(dir, 'clean', 'cobros', '--write');
+  assert.match(kept.stdout, /se queda carpeta .*cobros: tiene cambios sin commitear \(\.claude\/harness\.json\)/, kept.stdout + kept.stderr);
+  assert.ok(fs.existsSync(wt));
+  h.git(wt, 'checkout', '-q', '--', '.claude/harness.json');
   const r = issues(dir, 'clean', 'cobros', '--write');
   assert.match(r.stdout, /borrado carpeta .*cobros/, r.stdout + r.stderr);
   assert.ok(!fs.existsSync(wt));

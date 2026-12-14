@@ -77,7 +77,9 @@ test('la configuración del proyecto solo se escribe con init o setup en curso, 
   for (const f of config) {
     const r = edit(dir, f, 'Write');
     assert.ok(denied(r), f);
-    assert.match(reason(r), /es configuración del proyecto .*: no la escribas sin que la persona lo apruebe, tampoco con un plan aprobado\. Copiarla del checkout principal a un worktree no hace falta: el arnés la lleva solo\. Si lo que hace falta es cambiarla, propónselo: corre node "[^"]+ajuste\.js" propone/);
+    assert.match(reason(r), /es configuración del proyecto .*: no la escribas sin que la persona lo apruebe, tampoco con un plan aprobado\. Léela con Read o con node "[^"]+manifest\.js" show <archivo>\. Para cambiarla usa node "[^"]+ajuste\.js": propone/);
+    assert.match(reason(r), /Con su sí, aprueba lo guarda sin tocar el archivo/);
+    assert.doesNotMatch(reason(r), /el arnés la lleva solo/);
   }
   assert.ok(denied(edit(dir, path.join(dir, '.claude', 'harness.json'))), 'con ruta absoluta');
   note(dir, { event: 'start', stage: 'plan' });
@@ -102,12 +104,32 @@ test('con el manifiesto borrado del árbol, nada se escribe en el repo ni se rec
   fs.rmSync(path.join(dir, '.claude', 'harness.json'));
   const r = edit(dir, 'src/a.ts');
   assert.match(reason(r), /falta la configuración del arnés en .*: está en el último commit y no en el árbol/);
+  // 2026-12-14: el modelo la devuelve él mismo, con un comando que el guard deja pasar; antes se lo
+  // pedía a la persona (57995e1b, c97beca0).
+  const restore = reason(r).match(/Devuélvela con (git -C "[^"]+" restore \.claude\/harness\.json) y sigue/);
+  assert.ok(restore, reason(r));
+  assert.doesNotMatch(reason(r), /pídele a la persona/);
+  const guard = h.hook('guard', { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: restore[1] }, cwd: dir });
+  assert.equal(guard.out, null, `el guard deja pasar ${restore[1]}`);
   assert.ok(denied(edit(dir, 'README.md')), 'tampoco lo que no es código: sin manifiesto no se sabe qué es');
   assert.ok(denied(edit(dir, '.claude/harness.json', 'Write')), 'recrearlo distinto tampoco');
   assert.equal(edit(dir, '.tmp/harness/plan.md', 'Write').out, null);
   h.git(dir, 'add', '-A');
   h.git(dir, 'commit', '-q', '-m', 'la persona quita el arnés');
   assert.equal(edit(dir, 'src/a.ts').out, null, 'con el borrado commiteado, el repo ya no es del arnés');
+});
+
+test('en un worktree enlazado de un repo que no versiona su manifiesto, que le falte no es que se haya ido', () => {
+  const dir = h.tmp('plan-guard-sin-versionar');
+  h.repo(dir, { '.gitignore': '.tmp/\n.claude/worktrees/\n.claude/harness.json\n', 'src/a.ts': 'a\n' });
+  h.write(dir, '.claude/harness.json', h.repoManifest('api'));
+  const wt = h.nativeWorktree(dir, 'x');
+  assert.ok(!fs.existsSync(path.join(wt, '.claude', 'harness.json')), 'el worktree nace sin él');
+  for (const f of ['src/a.ts', 'README.md']) {
+    const r = edit(wt, path.join(wt, f));
+    assert.doesNotMatch(denied(r) ? reason(r) : '', /falta la configuración/, f);
+  }
+  assert.match(reason(edit(wt, path.join(wt, 'src', 'a.ts'))), /no hay plan aprobado/, 'se lee el del checkout principal, y el plan sigue mandando');
 });
 
 test('el dev aislado en su worktree usa el plan del checkout que lo lanzó; un worktree de agente sin registro, ninguno', () => {

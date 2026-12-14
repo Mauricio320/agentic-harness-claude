@@ -14,7 +14,8 @@
 //       comandos, porque mira los tocados. Un workspace sin plan no se avisa además por (a): primero
 //       el plan, después la verificación, o
 //   (d) el turno cambió la configuración del arnés (un .claude/harness.json) fuera de init y setup,
-//       lo que plan-guard niega en Edit y Write, o
+//       lo que plan-guard niega en Edit y Write; el motivo le dice al modelo cómo devolverla al último
+//       commit, juntarla si está en conflicto o proponer el cambio, sin pedirle git a la persona, o
 //   (e) el plan quedó aprobado en este turno y build no empezó, sin nada más pendiente (buildPending),
 //       salvo que approve no haya dejado la rama del issue en algún workspace del plan.
 // El aviso de (a) dice lo que falló si la última corrida del gate sobre ese contenido quedó en rojo
@@ -33,8 +34,10 @@
 // en la timeline, también sin manifiesto o con uno inválido, les anota su end y lo dice en una línea:
 // una corrección que no anotó su fin dejaría la configuración escribible hasta el próximo plan o dos
 // horas. Un ajuste de configuración que la persona aprobó en el chat (ajuste.js) se cierra igual, y
-// su fin anota qué configuración quedó cambiada. En un worktree, la configuración que cambió con init,
-// setup o un ajuste en el turno vuelve además al checkout principal (backToMain). No los cierra mientras viva el proceso de adopt.js que anotó su PID (lib/adopcion.js): Claude
+// su fin anota qué configuración quedó cambiada. Ya no devuelve al checkout principal la configuración
+// que cambió en un worktree (2026-12-14: desde la 0.9.0 lo aprobado vive fuera del árbol, lib/ajustes.js,
+// y vale en todos los worktrees del repo; la copia dejaba «M .claude/harness.json» en los dos lados y
+// frenaba el cierre de worktrees ya fusionados). No los cierra mientras viva el proceso de adopt.js que anotó su PID (lib/adopcion.js): Claude
 // Code puede mandarlo a segundo plano y cerrar el turno con la línea base corriendo; lo dice, y los
 // cierra el primer Stop después de que el proceso termina. Si hay bandera vigente sin revisión
 // de ese contenido, avisa en una línea que la revisión la hace ship, sin bloquear. Con trabajo en
@@ -60,15 +63,14 @@ const { loadProject, posix, harnessDir } = require('../lib/manifest.js');
 const { matchAny } = require('../lib/glob.js');
 const { append, read, planState, retouchable, prepOpen, prepInTurn, redStreak, RED_CAP, PREP } = require('../lib/timeline.js');
 const { touched } = require('../touched-files.js');
-const { checkFlag, readTurn, turnStart, codeChangedSince, manifestsChanged, acceptManifests, readLast } = require('../gate-flag.js');
+const { checkFlag, readTurn, turnStart, codeChangedSince, manifestsChanged, readLast } = require('../gate-flag.js');
 const { checkReview } = require('../review.js');
 const ledger = require('../worktree-ledger.js');
-const { nativeWorktree, nativeRoot } = require('../lib/worktree-nativo.js');
-const propia = require('../lib/config-propia.js');
+const { nativeWorktree } = require('../lib/worktree-nativo.js');
 const carpeta = require('../worktree-carpeta.js');
 const { running } = require('./agents.js');
 const { whyNoPlan } = require('./plan-guard.js');
-const { missingManifest, CONFIG_SPEC } = require('../lib/configuracion.js');
+const { missingManifest, CONFIG_SPEC, RESUELVE, PROPONE } = require('../lib/configuracion.js');
 const { git, lines } = require('../lib/exec.js');
 const adopcion = require('../lib/adopcion.js');
 const { planOwner, claudePid } = require('../lib/sesiones.js');
@@ -305,24 +307,6 @@ function closePrep(root) {
   return `arnes: ${stage} seguía abierto al terminar el turno; lo cerré, y la configuración vuelve a quedar protegida.`;
 }
 
-// Un cambio de configuración que la persona aprobó dentro de un worktree (init, setup o un ajuste en
-// este turno) vuelve al checkout principal, que es de donde lo toma el worktree siguiente
-// (lib/config-propia.js). Allá no es un cambio de reglas de ningún turno. → los repos a los que volvió
-function backToMain(project) {
-  const out = [];
-  for (const repo of [...new Set([project.root, ...project.workspaces.map((ws) => ws.repo)])]) {
-    try {
-      if (repo && propia.giveBack(repo)) out.push(path.basename(propia.mainOf(repo)));
-    } catch {
-      /* sin poder copiarla queda en el worktree: nunca frena el cierre */
-    }
-  }
-  const wt = out.length ? nativeRoot(project) : null;
-  const main = wt && loadProject(wt.main);
-  if (main && !main.errors.length) acceptManifests(main);
-  return out;
-}
-
 // El aviso que no bloquea, una vez por estado y por sesión: si el texto es el mismo que esta sesión ya
 // dijo, calla; sin nada que decir, olvida el último, para que el mismo pendiente vuelva a decirse si
 // reaparece. Se guarda su sha256 en .tmp/harness/avisos.json, que los tocados no cuentan.
@@ -362,7 +346,7 @@ function stopGate(input) {
     // Sin el manifiesto en el árbol el proyecto no carga, pero la persona tiene que saber que el arnés
     // quedó apagado ahí. Un aviso, no un bloqueo: plan-guard y el guard ya no dejan escribir ni commitear.
     const gone = missingManifest(cwd);
-    return withClosed(closePrep(cwd), gone ? { systemMessage: `arnes: falta la configuración del arnés en ${path.basename(gone)}; el arnés está apagado ahí hasta que vuelva, o hasta que commitees su borrado si lo quieres quitar.` } : null);
+    return withClosed(closePrep(cwd), gone ? { systemMessage: `arnes: falta la configuración del arnés en ${path.basename(gone)}; el arnés está apagado ahí hasta que vuelva: Claude la devuelve a la del último commit antes de escribir en ese repo.` } : null);
   }
   if (project.errors.length) return withClosed(closePrep(project.root), null);
   try {
@@ -390,8 +374,7 @@ function stopGate(input) {
   if (due && !busy.length) return block(project, w);
   // El turno cierra. La nota marca desde cuándo se espera a la persona: prompt-context anota su
   // respuesta, y timeline.js print suma esos huecos aparte de las etapas.
-  const back = prep ? backToMain(project) : [];
-  const closed = [closePrep(home.root), back.length && `arnes: la configuración que cambió en este worktree quedó también en el checkout principal de ${back.join(', ')}, para los worktrees que vengan.`].filter(Boolean).join('\n') || null;
+  const closed = closePrep(home.root);
   append(project.root, { event: 'note', stage: 'turno', result: 'cerrado' });
   const quiet = (r) => withClosed(closed, once(project, input.session_id, r));
   if (busy.length) return quiet({ systemMessage: `arnes: todavía hay trabajo en marcha (${busy.join(', ')}); lo pendiente se pide cuando termine.` });
@@ -411,10 +394,15 @@ function block(project, w) {
   append(project.root, { event: 'note', stage: 'stop-gate', result: 'bloqueado', detail: `turno bloqueado ${detailOf(w)}` });
   const parts = [];
   if (rules.length) {
+    // 2026-12-14: lo aprobado ya no se escribe en el archivo, así que un harness.json cambiado en el turno
+    // vino de git o de una edición a mano. Lo arregla el modelo: antes le decía que la persona decidía
+    // «en su terminal», y la sesión terminaba pidiéndole git (auditoría de la 0.8.11).
+    const back = rules.map((r) => `git -C "${posix(path.join(project.root, path.posix.dirname(path.posix.dirname(r.file))))}" restore .claude/harness.json`);
     parts.push(
       `este turno cambió la configuración del arnés de ${plainRules(rules)} fuera de init y setup: son las reglas que ` +
-        `aplica (rutas de riesgo, comandos prohibidos, qué es código). Dile a la persona qué cambiaste y por qué; decidir ` +
-        `si queda es de ella, con /arnes:init o deshaciéndolo en su terminal.`,
+        `aplica (rutas de riesgo, comandos prohibidos, qué es código). Si no era la intención, devuélvela a la del último commit ` +
+        `con ${back.join(' y ')} (queda una copia); en un conflicto de git, júntala con ${RESUELVE}. Si el cambio hace falta, ` +
+        `propónlo con ${PROPONE}. No le pidas git a la persona.`,
     );
   }
   if (noPlan.length) {

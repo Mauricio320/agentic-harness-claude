@@ -88,7 +88,10 @@ function who(project, text) {
   return { person: !marks, origin: 'texto', hash, marks };
 }
 
-// Con el manifiesto inválido ninguna etapa corre. Lo único que sigue en pie es arreglarlo: la respuesta
+// Con el manifiesto inválido ninguna etapa corre. Desde la 0.9.0 (2026-12-14) eso es solo cuando no hay
+// ninguna versión que sirva: uno que no parsea (marcas de un conflicto de git) se lee del último commit
+// (lib/manifest.js read), el proyecto no queda inválido y aquí no se dice nada; SessionStart lo dice en
+// una línea. Lo único que sigue en pie es arreglarlo: la respuesta
 // de la persona se anota igual, para que su «sí» pueda aprobar la propuesta (ajuste.js), y el modelo
 // se entera antes de chocar con cada script.
 function invalid(project, input) {

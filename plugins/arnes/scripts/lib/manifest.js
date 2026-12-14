@@ -4,14 +4,25 @@
 // resuelve a qué workspace pertenece una ruta. Se busca desde el `cwd` recibido, nunca desde
 // CLAUDE_PROJECT_DIR: dentro de un worktree, solo el cwd sigue a Claude.
 //
+//
+// Lo que se lee es la configuración efectiva (read): el archivo de la rama más los ajustes que la
+// persona aprobó, guardados fuera del árbol (lib/ajustes.js). Un ajuste con el que el manifiesto deja
+// de validar se salta y se dice; un archivo que no parsea (marcas de conflicto) se lee de HEAD. El
+// proyecto lleva ajustes (los aplicados, con su file), skipped y fromHead (una línea cada uno).
+// En un worktree enlazado de un repo que no versiona su manifiesto, se lee el de su checkout principal
+// (sourceOf), y el proyecto sigue siendo el del worktree: su raíz, sus workspaces y su timeline.
+//
 // Uso: node manifest.js validate [archivo]   valida un harness.json; sin archivo, el proyecto que
 //                                            se resuelve subiendo desde el cwd
 //      node manifest.js which <ruta>          workspace al que pertenece una ruta
-//      node manifest.js show                  proyecto resuelto: raíz y workspaces
+//      node manifest.js show                  proyecto resuelto: raíz y workspaces, y aparte los ajustes
+//                                             guardados que lo componen
+//      node manifest.js show <archivo>        ese manifiesto efectivo, en JSON por stdout; sus ajustes, los
+//                                             saltados y la versión de HEAD, por stderr
 //      node manifest.js show --json           lo mismo en JSON, para los mods (docs/PLAN.md §6.5b): cada
 //                                             workspace con sus carpetas, sus comandos, sus riskPaths y
 //                                             codeGlobs, y esos globs ya en regex (re.risk, re.code),
-//                                             para que nadie más los traduzca
+//                                             para que nadie más los traduzca; y ajustes, skipped y fromHead
 // Exit: 0 ok · 1 manifiesto inválido, o ruta fuera de todo workspace · 2 uso inválido o sin manifiesto
 
 'use strict';
@@ -20,6 +31,7 @@ const fs = require('fs');
 const path = require('path');
 const SCHEMA = require('../../schema/harness.schema.json');
 const { globToRegExp } = require('./glob.js');
+const ajustes = require('./ajustes.js');
 
 const MANIFEST = path.join('.claude', 'harness.json');
 const DEFAULT_CODE_GLOBS = ['**/*.{ts,tsx,js,jsx,vue,svelte,php,sql,py,go,cs,java,kt,rb,rs}'];
@@ -130,11 +142,50 @@ function validateDef(name, data) {
 
 // ---------- búsqueda y composición ----------
 
+// Un manifiesto tiene dos rutas: la que identifica al repo o al worktree (<raíz>/.claude/harness.json,
+// de donde salen la raíz del proyecto, sus workspaces y su timeline) y la que se lee (sourceOf). Son la
+// misma salvo en un worktree enlazado de un repo que no versiona su manifiesto: el worktree nace sin
+// él y se lee el de su checkout principal. Hasta la 0.8.11 el arnés se lo copiaba (lib/config-propia.js
+// carry), y la copia dejaba «M .claude/harness.json» y contaba como trabajo al cerrar (2026-12-14).
+
+// El checkout principal del worktree enlazado con raíz root, o null (root es el principal, un
+// submódulo o no es un repo). Sin lanzar git, como lib/ajustes.js commonDir: findUp y read corren en
+// cada llamada de herramienta.
+function linkedMain(root) {
+  let text;
+  try {
+    text = fs.readFileSync(path.join(root, '.git'), 'utf8');
+  } catch {
+    return null; // sin .git, o .git es la carpeta del principal
+  }
+  const m = /^gitdir:\s*(.+?)\s*$/m.exec(text);
+  if (!m) return null;
+  const own = path.resolve(root, m[1]);
+  let common;
+  try {
+    common = path.resolve(own, fs.readFileSync(path.join(own, 'commondir'), 'utf8').trim());
+  } catch {
+    return null; // un submódulo: su carpeta de git no tiene commondir
+  }
+  return path.basename(common) === '.git' ? path.dirname(common) : null;
+}
+
+// El archivo que se lee para el manifiesto file: él mismo si existe; si no, el de su checkout principal
+// cuando su raíz es un worktree enlazado y allá está. → la ruta, o null si no hay ninguno.
+function sourceOf(file) {
+  if (fs.existsSync(file)) return file;
+  if (!isManifest(file)) return null;
+  const main = linkedMain(rootOf(file));
+  const other = main && path.join(main, MANIFEST);
+  return other && fs.existsSync(other) ? other : null;
+}
+
+// → la ruta que identifica al manifiesto más cercano subiendo (sourceOf dice cuál se lee), o null
 function findUp(startDir) {
   let dir = path.resolve(startDir);
   for (;;) {
     const f = path.join(dir, MANIFEST);
-    if (fs.existsSync(f)) return f;
+    if (sourceOf(f)) return f;
     const up = path.dirname(dir);
     if (up === dir) return null;
     dir = up;
@@ -145,15 +196,85 @@ function rootOf(file) {
   return path.dirname(path.dirname(file));
 }
 
-function read(file) {
-  let data;
+// Solo el manifiesto de una carpeta (<raíz>/.claude/harness.json) lleva ajustes y se lee de HEAD; otro
+// archivo que se valida a mano (un borrador, un fixture) es lo que dice el archivo.
+const isManifest = (file) => path.basename(file) === 'harness.json' && path.basename(path.dirname(file)) === '.claude';
+const parse = (text) => JSON.parse(text.replace(/^\uFEFF/, ''));
+
+// La versión de HEAD del checkout de ese manifiesto, o null si no hay o tampoco parsea. Es lo único
+// de read que lanza git, y solo corre cuando el archivo del árbol no parsea.
+function headVersion(file) {
+  const r = require('./exec.js').git(rootOf(file), ['show', `HEAD:./${posix(MANIFEST)}`]);
+  if (r.status !== 0) return null;
   try {
-    data = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+    return parse(r.stdout);
+  } catch {
+    return null;
+  }
+}
+
+// El manifiesto efectivo: el archivo de la rama más los ajustes guardados (lib/ajustes.js).
+// → { file, source, data, branch, fromHead, ajustes, skipped, errors, ignored }
+//   file      el que se pidió, que identifica al repo o al worktree; source, el que se leyó (sourceOf):
+//             el mismo, o el del checkout principal si el worktree no lo tiene
+//   data      la efectiva; branch, el archivo de la rama sin ajustes (el del árbol, o el de HEAD)
+//   fromHead  null, o la línea que dice por qué se leyó la versión de HEAD
+//   ajustes   los que se aplicaron, en orden; skipped, una línea por ajuste u operación que se saltó
+// read lo llama el guard en cada llamada de herramienta: en el camino normal es leer y parsear el
+// archivo y, si existe, el almacén; nada de git.
+function read(file) {
+  const source = sourceOf(file) || file;
+  let data;
+  let fromHead = null;
+  try {
+    data = parse(fs.readFileSync(source, 'utf8'));
   } catch (e) {
-    return { file, errors: [`${file}: JSON ilegible (${e.message})`], ignored: [] };
+    const why = `${source}: JSON ilegible (${e.message})`;
+    // 9ad32965 (renova365, 2026-12): un merge dejó marcas de conflicto en el harness.json, el proyecto
+    // quedó invalid y prompt-context anunció «ninguna etapa corre». Un archivo que no parsea no apaga el
+    // arnés: vale el de HEAD hasta que el conflicto se resuelva (2026-12-14). Si no se pudo leer (sin el
+    // archivo, una carpeta), o HEAD tampoco trae uno válido, el error de siempre.
+    const head = !e.code && isManifest(source) ? headVersion(source) : null;
+    if (!head || validate(head).length) return { file, source, errors: [why], ignored: [], ajustes: [], skipped: [], fromHead: null };
+    data = head;
+    fromHead = `${why}; se usa la versión de HEAD`;
+  }
+  // Lo mismo con uno que parsea pero no valida (una edición a mano, un merge que dejó algo raro): si el de
+  // HEAD valida, vale ese (2026-12-14). Si HEAD tampoco valida, o no hay HEAD (el que init acaba de crear,
+  // sin versionar), queda el del árbol con sus errores, para que un ajuste pueda arreglarlo. Solo aquí se
+  // lanza git: con el archivo válido, validate es todo lo que cuesta.
+  const own = fromHead || !isManifest(source) ? [] : validate(data);
+  if (own.length) {
+    const head = headVersion(source);
+    if (head && !validate(head).length) {
+      data = head;
+      fromHead = `${source}: no valida (${own[0]}); se usa la versión de HEAD`;
+    }
+  }
+  const branch = data;
+  let applied = [];
+  const skipped = [];
+  if (isManifest(file)) {
+    const store = ajustes.load(rootOf(file));
+    if (store.error) skipped.push(store.error);
+    if (store.ajustes.length) {
+      const r = ajustes.effective(branch, store.ajustes, validate);
+      data = r.data;
+      applied = r.applied;
+      skipped.push(...r.skipped.map((s) => `${file}: ${s}`));
+    }
   }
   const errors = validate(data).map((e) => `${file}: ${e}`);
-  return { file, data, errors, ignored: errors.length ? [] : unknown(data).map((x) => ({ file, ...x })) };
+  return { file, source, data, branch, fromHead, ajustes: applied, skipped, errors, ignored: errors.length ? [] : unknown(data).map((x) => ({ file, ...x })) };
+}
+
+// Lo que el proyecto junta de cada manifiesto que leyó.
+function readInfo(...ms) {
+  return {
+    ajustes: ms.flatMap((m) => (m.ajustes || []).map((a) => ({ file: m.file, ...a }))),
+    skipped: ms.flatMap((m) => m.skipped || []),
+    fromHead: ms.map((m) => m.fromHead).filter(Boolean),
+  };
 }
 
 function samePath(a, b) {
@@ -229,6 +350,7 @@ function fromRepo(m) {
     workspaces: m.data.workspaces.map((ws) => resolvedWorkspace(root, root, m.file, ws)),
     errors: [],
     ignored: m.ignored,
+    ...readInfo(m),
   };
 }
 
@@ -248,15 +370,20 @@ function fromFolder(m) {
     workspaces: [],
     errors: [],
     ignored: [...m.ignored],
+    ...readInfo(m),
   };
   for (const entry of m.data.repos) {
     const repoDir = path.resolve(root, entry.path);
     const file = path.join(repoDir, MANIFEST);
-    if (!fs.existsSync(file)) {
+    if (!sourceOf(file)) {
       project.workspaces.push(notAdoptable(root, repoDir));
       continue;
     }
     const rm = read(file);
+    const info = readInfo(rm);
+    project.ajustes.push(...info.ajustes);
+    project.skipped.push(...info.skipped);
+    project.fromHead.push(...info.fromHead);
     if (rm.errors.length) {
       project.errors.push(...rm.errors);
       continue;
@@ -295,7 +422,7 @@ function loadProject(startDir = process.cwd()) {
     if (fm.errors.length || !fm.data.repos) continue;
     if (fm.data.repos.some((r) => samePath(path.resolve(rootOf(above), r.path), repoDir))) return fromFolder(fm);
   }
-  return m.errors.length ? { kind: 'invalid', file, root: rootOf(file), workspaces: [], errors: m.errors, ignored: [] } : fromRepo(m);
+  return m.errors.length ? { kind: 'invalid', file, root: rootOf(file), workspaces: [], errors: m.errors, ignored: [], ...readInfo(m) } : fromRepo(m);
 }
 
 // Cómo planifica el proyecto: las referencias de negocio de la composición y de cada repo, sin
@@ -386,7 +513,23 @@ function shown(project) {
       codeGlobs: ws.codeGlobs,
       re: { risk: res(ws.riskPaths), code: res(ws.codeGlobs) },
     })),
+    ajustes: (project.ajustes || []).map((a) => ({ file: posix(a.file), fecha: a.fecha, detalle: a.detalle, local: a.local })),
+    skipped: project.skipped || [],
+    fromHead: project.fromHead || [],
   };
+}
+
+// Las líneas de show que dicen de qué está hecha la efectiva: los ajustes guardados, los que se
+// saltaron y los manifiestos leídos de HEAD. Sin nada de eso, ninguna.
+function ajustesLines(root, info) {
+  const out = [];
+  if (info.ajustes.length) {
+    out.push(`ajustes guardados en esta máquina, encima del archivo de la rama (${info.ajustes.length}):`);
+    for (const a of info.ajustes) out.push(`  ${posix(path.relative(root, a.file)) || posix(MANIFEST)} · ${ajustes.describe(a)}`);
+  }
+  for (const s of info.skipped) out.push(`se saltó: ${s}`);
+  for (const s of info.fromHead) out.push(`versión de HEAD: ${s}`);
+  return out;
 }
 
 module.exports = {
@@ -397,6 +540,7 @@ module.exports = {
   unknown,
   validateDef,
   findUp,
+  read,
   loadProject,
   requireProject,
   selectWorkspaces,
@@ -417,6 +561,17 @@ function main() {
     if (m.errors.length) die(`inválido:\n  ${m.errors.join('\n  ')}`, 1);
     console.log(`válido: ${arg} (${m.data.repos ? 'composición de carpeta' : 'manifiesto de repo'})`);
     for (const x of m.ignored) console.log(`se ignora: ${unknownText(x)}`);
+    for (const l of ajustesLines(rootOf(m.file), readInfo(m))) console.log(l);
+    process.exit(0);
+  }
+  if (mode === 'show' && arg && arg !== '--json') {
+    const m = read(path.resolve(arg));
+    if (m.errors.length) die(`inválido:\n  ${m.errors.join('\n  ')}`, 1);
+    // stdout es solo el JSON, para que se pueda pasar por un pipe a un parser; de qué está hecha la
+    // efectiva va a stderr (2026-12-14).
+    console.log(JSON.stringify(m.data, null, 2));
+    const lines = ajustesLines(rootOf(m.file), readInfo(m));
+    if (lines.length) process.stderr.write(`${lines.join('\n')}\n`);
     process.exit(0);
   }
   const project = loadProject();
@@ -437,6 +592,7 @@ function main() {
     for (const ws of project.workspaces) {
       console.log(`  ${ws.name.padEnd(22)} ${(ws.rel || '.').padEnd(24)} ${ws.adoptable ? ws.stack || '' : 'no adoptable todavía'}`);
     }
+    for (const l of ajustesLines(project.root, project)) console.log(l);
     process.exit(0);
   }
   if (mode === 'which' && arg) {

@@ -130,7 +130,7 @@ test('al entrar con EnterWorktree antes de planificar trae todos los repos y nad
   assert.match(h.run('ship.js', ['branch', 'talleres'], { cwd: wt }).stdout, /api: reutiliza feature\/talleres, la rama del worktree talleres: ahí va el commit/);
 });
 
-test('el check pide la rama en el checkout si la configuración lo dice; sin commitear ya no, porque viaja sola al worktree', () => {
+test('el check pide la rama en el checkout si la configuración lo dice; sin commitear ya no, porque el worktree lee la del checkout principal', () => {
   const root = folder({ composition: { workInPlace: true } });
   h.write(root, '.tmp/harness/plan.md', '# Plan: Talleres\n\n## Workspaces y orden\n1. api\n');
   assert.match(h.run('issue-branch.js', ['check'], { cwd: root }).stdout, /^en el checkout: la configuración pide trabajar en el checkout/m);
@@ -138,7 +138,7 @@ test('el check pide la rama en el checkout si la configuración lo dice; sin com
   h.write(other, '.tmp/harness/plan.md', '# Plan: Talleres\n');
   h.git(other, 'rm', '-q', '--cached', '.claude/harness.json');
   h.git(other, 'commit', '-q', '-m', 'sin configuración');
-  assert.doesNotMatch(h.run('issue-branch.js', ['check'], { cwd: other }).stdout, /no está commiteada/, 'la configuración sin versionar llega al worktree con el arnés');
+  assert.doesNotMatch(h.run('issue-branch.js', ['check'], { cwd: other }).stdout, /no está commiteada/, 'la configuración sin versionar vale en el worktree: se lee del checkout principal');
   const door = h.run('plan-state.js', ['start', '--detail', 'talleres'], { cwd: other });
   assert.equal(door.status, 3, door.stdout + door.stderr);
   assert.match(door.stdout, /llama a EnterWorktree con name "talleres"/, 'el pedido va a su worktree, no al checkout');

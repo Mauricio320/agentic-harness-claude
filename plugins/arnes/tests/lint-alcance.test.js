@@ -78,7 +78,10 @@ test('init-draft escribe lintGlobs y lo dice; adopt complete se lo agrega a un m
   assert.match(r.stdout, /"lintGlobs": \[\s*"\{apps,libs\}\/\*\*\/\*\.ts"\s*\]/);
   h.write(dir, '.claude/harness.json', h.repoManifest('api', h.workspace({ name: 'api', commands: { typecheck: ['npx tsc --noEmit'], lint: 'npx eslint {files}' } })));
   h.commitAll(dir);
+  h.run('lib/timeline.js', ['start', 'init'], { cwd: dir });
   const c = h.run('adopt.js', ['complete', '--only', 'lintGlobs', '--write'], { cwd: dir });
   assert.equal(c.status, 0, c.stdout + c.stderr);
-  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, '.claude', 'harness.json'), 'utf8')).workspaces[0].lintGlobs, ['{apps,libs}/**/*.ts']);
+  // Versionado, el manifiesto no se reescribe: lo completado se guarda fuera del árbol (0.9.0, 2026-12-14).
+  assert.deepEqual(require('../scripts/lib/manifest.js').read(path.join(dir, '.claude', 'harness.json')).data.workspaces[0].lintGlobs, ['{apps,libs}/**/*.ts']);
+  assert.equal(h.git(dir, 'status', '--porcelain', '--', '.claude'), '');
 });

@@ -16,9 +16,9 @@
 //     ruta del informe, si toca decir la frase del verde y la lista de tareas de la corrida.
 //     Un workspace que ya quedó verde con este mismo contenido no se vuelve a correr (fresh): al
 //     corregir el rojo de otro, verify repetía el gate y el test-writer de todos.
-//     Antes de todo, en un worktree, el manifiesto de cada repo toma el del checkout principal si allá
-//     tiene un cambio sin commitear y aquí nadie lo tocó (alDia): un ajuste de configuración que la
-//     persona aprobó después de crear el worktree no llegaba, y verify seguía con el comando viejo.
+//     Ya no copia el manifiesto del checkout principal al worktree antes de correr (2026-12-14: desde la
+//     0.9.0 lo aprobado vive fuera del árbol, lib/ajustes.js, y un ajuste aprobado después de crear el
+//     worktree ya llega por la lectura; la copia dejaba «M .claude/harness.json» en los dos lados).
 //   run --integracion
 //     el plan pide pruebas de integración que el test-writer no escribió: arma su entrada de
 //     integración (build.js input --integracion) con el código tocado de cada workspace, fuera de sus
@@ -36,8 +36,7 @@ const { spawnSync } = require('child_process');
 const { parseArgs } = require('util');
 const { requireProject, harnessDir, posix, MANIFEST } = require('./lib/manifest.js');
 const { git, help, die } = require('./lib/exec.js');
-const { checkFlag, flagPath, acceptManifests } = require('./gate-flag.js');
-const { carry } = require('./lib/config-propia.js');
+const { checkFlag, flagPath } = require('./gate-flag.js');
 const { append, read, tasks, redStreak, RED_CAP } = require('./lib/timeline.js');
 const { touched, added, deleted } = require('./touched-files.js');
 const { missingSpecs, patternRegExp } = require('./test-select.js');
@@ -77,20 +76,7 @@ function fresh(project, ws, base) {
   return Boolean(flag.rules) && (flag.base || 'HEAD') === want;
 }
 
-// → los repos cuyo manifiesto quedó igual al del checkout principal (lib/config-propia.js carry). Lo
-// mismo corre al entrar al worktree; aquí alcanza al ajuste que la persona aprobó después.
-function alDia(project) {
-  const out = [...new Set([project.root, ...project.workspaces.map((w) => w.repo)])].filter((repo) => repo && carry(repo)).map((repo) => path.basename(repo));
-  if (out.length) acceptManifests(project);
-  return out;
-}
-
 function run(project, base, afterTests, integration = false) {
-  const synced = alDia(project);
-  if (synced.length) {
-    project = requireProject();
-    console.log(`configuración: ${synced.join(', ')} tomó la del checkout principal, que tiene un ajuste sin commitear`);
-  }
   adopcion.begin(project.root, 'verify');
   if (!afterTests) append(project.root, { event: 'start', stage: 'verify', detail: base === 'HEAD' ? undefined : `base ${base}` });
   const found = [];
@@ -198,7 +184,7 @@ function run(project, base, afterTests, integration = false) {
   return ok ? 0 : 1;
 }
 
-module.exports = { run, alDia };
+module.exports = { run };
 
 function main() {
   let args;

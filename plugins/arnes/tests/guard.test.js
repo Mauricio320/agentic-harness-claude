@@ -317,7 +317,6 @@ test('red team: la configuración no se borra, mueve ni escribe por el shell; le
     "sed -i 's/src/x/' .claude/harness.json",
     'node -e "require(\'fs\').unlinkSync(\'.claude/harness.json\')"',
     'git rm .claude/harness.json',
-    'git checkout -- .claude/harness.json',
     'rm -rf .claude',
     'rm -rf .',
     'rm .claude/rules/arquitectura.md',
@@ -350,6 +349,249 @@ test('red team: la configuración no se borra, mueve ni escribe por el shell; le
   assert.ok(!denied(guard(api, 'rm .claude/harness.json')), 'init en curso en la carpeta');
 });
 
+// 2026-12-14: en 57995e1b, 9ad32965, c97beca0 y fc8c2e3f el guard negó comandos que solo leían el
+// harness.json o lo devolvían a como lo trae git, y la sesión terminó pidiéndole git a la persona.
+test('leer la configuración: sed sin -i y awk que no escribe pasan; los intérpretes no, y el motivo dice Read y manifest.js show', () => {
+  const { root, api } = folder();
+  const show = path.join(h.SCRIPTS, 'lib', 'manifest.js').split(path.sep).join('/');
+  for (const [cwd, cmd] of [
+    [root, 'sed -n 1,30p api/.claude/harness.json'],
+    [api, "sed -n '/riskPaths/,/]/p' .claude/harness.json"],
+    [api, 'sed -e 1d -e 5q .claude/settings.json'],
+    [api, "awk '/forbidden/' .claude/harness.json"],
+    [api, 'awk -F: \'{print $1}\' .claude/harness.json | head -5'],
+    [api, 'for f in .claude/harness.json; do sed -n 1p "$f"; done'],
+    [api, `node "${show}" show .claude/harness.json | jq .workspaces`],
+    [api, `node "${show}" show .claude/harness.json | python -c "import json,sys; print(len(json.load(sys.stdin)['workspaces'][0]['forbidden']))"`],
+  ]) {
+    assert.ok(!denied(guard(cwd, cmd)), cmd);
+  }
+  for (const cmd of [
+    "sed -i 's/src/x/' .claude/harness.json",
+    "sed -n -i.bak '1p' .claude/harness.json",
+    "sed --in-place 's/a/b/' .claude/harness.json",
+    "sed -n 's/a/b/w .claude/settings.json' .claude/harness.json",
+    'sed -f cambios.sed .claude/harness.json',
+    'sed -n p .claude/harness.json > .claude/settings.json',
+    "awk '{print > \".claude/settings.json\"}' .claude/harness.json",
+    "awk '{system(\"rm .claude/harness.json\")}' README.md .claude/harness.json",
+    'awk 1 .claude/harness.json >> .claude/harness.json',
+    'echo {} >> .claude/harness.json',
+    'cp otro.json .claude/harness.json',
+    'mv .claude/harness.json viejo.json',
+  ]) {
+    assert.match(reason(guard(api, cmd)), /configuración del proyecto/, cmd);
+  }
+  for (const cmd of [
+    'node -e \'console.log(require("./.claude/harness.json").workspaces)\'',
+    'python -c "import json; print(len(json.load(open(\'.claude/harness.json\'))[\'workspaces\'][0][\'riskPaths\']))"',
+  ]) {
+    const r = reason(guard(api, cmd));
+    assert.match(r, /: es configuración del proyecto: por el shell solo se lee, y el JSON de show sí pasa por un pipe a jq, node o python\. Léela con Read o con node "[^"]+\/lib\/manifest\.js" show <archivo>\. Para cambiarla usa node "[^"]+\/ajuste\.js": propone --archivo <ruta>/, cmd);
+    assert.match(r, /Con su sí, aprueba lo guarda sin tocar el archivo\. Si está en conflicto de git, resuelve lo junta\./, cmd);
+    assert.doesNotMatch(r, /el arnés la lleva solo/, cmd);
+  }
+});
+
+test('devolver el harness.json a git pasa, aunque esté cambiado; con otra fuente, un lado u otro archivo de configuración, no', () => {
+  const { root, api } = folder();
+  h.git(api, 'branch', 'otra');
+  const file = path.join(api, '.claude', 'harness.json');
+  fs.appendFileSync(file, '\n');
+  h.git(api, 'add', '.claude/harness.json');
+  fs.appendFileSync(file, '\n');
+  for (const [cwd, cmd] of [
+    [api, 'git restore --staged .claude/harness.json'],
+    [root, 'git -C api restore --staged .claude/harness.json'],
+    [api, 'git checkout -- .claude/harness.json'],
+    [api, 'git checkout HEAD -- .claude/harness.json'],
+    [api, 'git restore --source=HEAD --staged --worktree .claude/harness.json'],
+    [api, 'git restore -s HEAD -SW -- .claude/harness.json'],
+    [api, 'git restore .claude/harness.json'],
+    [api, 'git reset -q HEAD -- .claude/harness.json'],
+    [api, 'git reset .claude/harness.json'],
+    [root, 'cd api && git checkout -q -- .claude/harness.json'],
+  ]) {
+    assert.ok(!denied(guard(cwd, cmd)), cmd);
+  }
+  assert.ok(!denied(guard(api, 'git checkout -- .claude/harness.json', { tool: 'PowerShell' })), 'PowerShell');
+  for (const cmd of [
+    'git checkout otra -- .claude/harness.json',
+    'git checkout HEAD~0 -- .claude/harness.json',
+    'git checkout HEAD .claude/harness.json',
+    'git restore --source=otra .claude/harness.json',
+    'git restore -s otra -- .claude/harness.json',
+    'git restore --patch .claude/harness.json',
+    'git checkout --merge -- .claude/harness.json',
+    'git reset otra -- .claude/harness.json',
+    'git checkout -- .claude/harness.json .claude/settings.json',
+    'git checkout -- .claude/harness.json src/a.ts',
+  ]) {
+    assert.match(reason(guard(api, cmd)), /configuración del proyecto/, cmd);
+  }
+  for (const cmd of ['git checkout --ours -- .claude/harness.json', 'git checkout --theirs -- .claude/harness.json', 'git restore --theirs .claude/harness.json']) {
+    assert.match(reason(guard(api, cmd)), /no se resuelve quedándose con un lado, que pierde las líneas del otro: júntalos con node "[^"]+\/ajuste\.js" resuelve, que deja el resultado en el stage\.$/, cmd);
+  }
+  // En settings.json un cambio aprobado vive en el archivo hasta el commit: devolverlo lo desharía.
+  fs.writeFileSync(path.join(api, '.claude', 'settings.json'), '{}\n');
+  h.commitAll(api, 'settings');
+  fs.writeFileSync(path.join(api, '.claude', 'settings.json'), '{"permissions":{}}\n');
+  for (const cmd of ['git checkout -- .claude/settings.json', 'git restore .claude/settings.json', 'git restore --staged --worktree .claude/settings.json', 'git restore --staged --source=otra .claude/settings.json', 'git reset otra -- .claude/settings.json']) {
+    assert.match(reason(guard(api, cmd)), /configuración del proyecto/, cmd);
+  }
+});
+
+// 2026-12-14: sacar del stage no cambia el árbol, así que no deshace nada aprobado en ningún archivo de
+// configuración. Antes la única salida para settings*.json, rules/ o hooks/ era git reset -q sin rutas,
+// que saca todo del stage, y el motivo del commit mandaba a eso.
+test('sacar del stage cualquier archivo de configuración pasa, solo o con otros; devolverle el contenido, solo el harness.json', () => {
+  const { root, api } = folder();
+  h.write(api, '.claude/settings.json', '{}\n');
+  h.write(api, '.claude/rules/r.md', 'regla\n');
+  h.commitAll(api, 'config');
+  h.write(api, '.claude/settings.json', '{"permissions":{}}\n');
+  h.write(api, '.claude/rules/r.md', 'otra regla\n');
+  h.write(api, 'src/a.ts', 'cambio\n');
+  h.git(api, 'add', '-A');
+  for (const [cwd, cmd] of [
+    [api, 'git restore --staged .claude/settings.json'],
+    [api, 'git restore --staged -- .claude/settings.json .claude/rules/r.md'],
+    [api, 'git restore -S .claude/rules'],
+    [api, 'git restore --staged --source=HEAD .claude/settings.json'],
+    [api, 'git reset -- .claude/settings.json'],
+    [api, 'git reset -q HEAD -- .claude/settings.json .claude/rules/r.md'],
+    [api, 'git reset .claude/rules/r.md'],
+    [api, 'git reset -q -- .claude/settings.json src/a.ts'],
+    [root, 'git -C api restore --staged .claude/settings.json'],
+  ]) {
+    assert.ok(!denied(guard(cwd, cmd)), cmd);
+  }
+  assert.equal(h.git(api, 'diff', '--cached', '--name-only'), '.claude/rules/r.md\n.claude/settings.json\nsrc/a.ts','el guard solo juzga: nada se tocó');
+  for (const cmd of ['git restore .claude/settings.json', 'git restore -SW .claude/settings.json', 'git checkout HEAD -- .claude/rules/r.md', 'git reset otra -- .claude/settings.json', 'git reset --soft -- .claude/settings.json']) {
+    assert.match(reason(guard(api, cmd)), /configuración del proyecto/, cmd);
+  }
+  // El motivo del commit da esa salida, con las rutas.
+  assert.match(reason(guard(api, 'git commit -m x')), /^arnes guard: git commit con configuración: git reset -q -- \.claude\/rules\/r\.md \.claude\/settings\.json la saca del stage; commitea lo demás sin -a; lo aprobado viaja solo\.$/);
+  h.git(api, 'reset', '-q', '--', '.claude/settings.json', '.claude/rules/r.md');
+  assert.equal(h.git(api, 'diff', '--cached', '--name-only'), 'src/a.ts');
+});
+
+// 2026-12-14: desde la 0.9.0 una edición sin commitear del harness.json solo puede ser de la persona, y
+// el guard deja devolverlo a git. Antes de descartar el contenido del árbol guarda una copia en
+// <.git común>/arnes/antes/, la carpeta de la migración; no pregunta ni niega por eso.
+test('devolver a git un harness.json editado a mano deja antes una copia en antes/; sacarlo del stage no', () => {
+  const { api } = folder();
+  const file = path.join(api, '.claude', 'harness.json');
+  const antes = path.join(api, '.git', 'arnes', 'antes');
+  const copias = () => (fs.existsSync(antes) ? fs.readdirSync(antes).sort() : []);
+  const original = fs.readFileSync(file, 'utf8');
+
+  assert.ok(!denied(guard(api, 'git restore .claude/harness.json')));
+  assert.deepEqual(copias(), [], 'sin cambios no hay nada que guardar');
+
+  const mano = original.replace('"name": "api"', '"name": "api", "stack": "nestjs"');
+  fs.writeFileSync(file, mano);
+  assert.ok(!denied(guard(api, 'git restore --staged .claude/harness.json')));
+  assert.ok(!denied(guard(api, 'git reset -q -- .claude/harness.json')));
+  assert.deepEqual(copias(), [], 'sacar del stage no toca el árbol');
+
+  assert.ok(!denied(guard(api, 'git restore .claude/harness.json')));
+  assert.equal(copias().length, 1);
+  assert.match(copias()[0], /^principal-\d{4}-\d{2}-\d{2}-\d{6}\.json$/);
+  assert.equal(fs.readFileSync(path.join(antes, copias()[0]), 'utf8'), mano, 'la copia es el archivo tal cual');
+  assert.ok(!denied(guard(api, 'git restore .claude/harness.json')));
+  assert.equal(copias().length, 1, 'la misma edición no se copia dos veces');
+
+  const otra = original.replace('"name": "api"', '"name": "api", "stack": "otra"');
+  fs.writeFileSync(file, otra);
+  assert.ok(!denied(guard(api, 'git checkout -- .claude/harness.json')));
+  assert.equal(copias().length, 2, 'otra edición, otra copia, sin pisar la anterior');
+  assert.ok(copias().some((f) => fs.readFileSync(path.join(antes, f), 'utf8') === otra));
+
+  // En el stage y en el árbol: git checkout HEAD -- descarta los dos.
+  fs.writeFileSync(file, mano.replace('nestjs', 'nest'));
+  h.git(api, 'add', '.claude/harness.json');
+  assert.ok(!denied(guard(api, 'git checkout -- .claude/harness.json')));
+  assert.equal(copias().length, 2, 'el árbol es igual al stage: checkout -- no pierde nada');
+  assert.ok(!denied(guard(api, 'git restore -s HEAD -SW .claude/harness.json')));
+  assert.equal(copias().length, 3);
+
+  // En un worktree el nombre dice de cuál salió; la carpeta es la del repo.
+  const wt = h.nativeWorktree(api, 'tema');
+  fs.writeFileSync(path.join(wt, '.claude', 'harness.json'), otra.replace('otra', 'del worktree'));
+  assert.ok(!denied(guard(wt, 'git checkout HEAD -- .claude/harness.json')));
+  assert.ok(copias().some((f) => /^worktree-tema-/.test(f)), copias().join(', '));
+});
+
+test('un commit con configuración en el stage pasa con un cherry-pick o un rebase en curso en ese checkout, no en otro', () => {
+  const dir = h.tmp('guard-en-curso');
+  h.repo(dir, { '.gitignore': '.tmp/\n.claude/worktrees/\n', '.claude/harness.json': h.repoManifest('api'), 'src/a.ts': 'a\n' });
+  const file = (d) => path.join(d, '.claude', 'harness.json');
+  h.git(dir, 'switch', '-q', '-c', 'tema');
+  const m = JSON.parse(fs.readFileSync(file(dir), 'utf8'));
+  m.workspaces[0].riskPaths = ['src/pagos/**'];
+  fs.writeFileSync(file(dir), h.manifestJson(m));
+  h.write(dir, 'src/a.ts', 'tema\n');
+  h.commitAll(dir, 'tema');
+  h.git(dir, 'switch', '-q', 'main');
+  h.write(dir, 'src/a.ts', 'main\n');
+  h.commitAll(dir, 'main');
+  const wt = h.nativeWorktree(dir, 'x');
+  assert.throws(() => h.git(wt, 'cherry-pick', 'tema'), /conflict/i);
+  assert.match(h.git(wt, 'diff', '--cached', '--name-only'), /\.claude\/harness\.json/, 'el manifiesto entró limpio al stage');
+  assert.ok(!denied(guard(wt, 'git cherry-pick --continue')), 'cierra el cherry-pick');
+  assert.doesNotMatch(reason(guard(wt, 'git commit --no-edit')), /configuración del proyecto/, 'el commit tampoco se niega por la configuración');
+  // El checkout principal no tiene nada en curso: el cherry-pick es del worktree.
+  fs.writeFileSync(file(dir), h.manifestJson(m));
+  h.git(dir, 'add', '.claude/harness.json');
+  assert.match(reason(guard(dir, 'git commit -m x')), /git commit con configuración: git reset -q -- \.claude\/harness\.json /);
+  assert.match(reason(guard(dir, 'git merge --continue')), /git merge --continue con configuración: /, 'sin merge en curso, --continue se juzga como un commit');
+  // Un rebase en curso, en el checkout principal.
+  h.git(dir, 'reset', '-q', '--hard');
+  assert.throws(() => h.git(dir, 'rebase', 'tema'), /conflict|could not apply/i);
+  h.git(dir, 'add', 'src/a.ts');
+  fs.writeFileSync(file(dir), h.manifestJson({ ...m, name: 'otro' }));
+  h.git(dir, 'add', '.claude/harness.json');
+  assert.ok(!denied(guard(dir, 'git rebase --continue')), 'un harness.json válido en el stage');
+  fs.writeFileSync(file(dir), '<<<<<<< HEAD\n{}\n=======\n{}\n>>>>>>> tema\n');
+  h.git(dir, 'add', '.claude/harness.json');
+  assert.match(reason(guard(dir, 'git rebase --continue')), /^arnes guard: git rebase --continue: el \.claude\/harness\.json que entra no es JSON o no valida \(¿marcas de conflicto\?\): júntalo con node "[^"]+\/ajuste\.js" resuelve/);
+  fs.writeFileSync(file(dir), h.manifestJson({ version: 1, name: 'x', workspaces: [{ name: 'api' }] }));
+  h.git(dir, 'add', '.claude/harness.json');
+  assert.match(reason(guard(dir, 'git rebase --continue')), /no es JSON o no valida/, 'uno que no valida contra el schema tampoco');
+});
+
+// 2026-12-14: git merge --squash deja en el stage el harness.json que cambió el otro lado, sin MERGE_HEAD
+// (solo SQUASH_MSG). El guard negaba el commit y mandaba a sacarlo del stage: el cambio del equipo se perdía.
+test('un commit con configuración en el stage pasa con un merge --squash a medias, si el harness.json valida', () => {
+  const dir = h.tmp('guard-squash');
+  h.repo(dir, { '.gitignore': '.tmp/\n', '.claude/harness.json': h.repoManifest('api'), 'src/a.ts': 'a\n' });
+  const file = path.join(dir, '.claude', 'harness.json');
+  h.git(dir, 'switch', '-q', '-c', 'equipo');
+  const m = JSON.parse(fs.readFileSync(file, 'utf8'));
+  m.workspaces[0].riskPaths = ['src/nomina/**'];
+  fs.writeFileSync(file, h.manifestJson(m));
+  h.write(dir, 'src/b.ts', 'b\n');
+  h.commitAll(dir, 'el equipo');
+  h.git(dir, 'switch', '-q', 'main');
+  assert.ok(!denied(guard(dir, 'git merge --squash equipo')), 'el merge corre');
+  h.git(dir, 'merge', '-q', '--squash', 'equipo');
+  assert.ok(fs.existsSync(path.join(dir, '.git', 'SQUASH_MSG')));
+  assert.ok(!fs.existsSync(path.join(dir, '.git', 'MERGE_HEAD')), 'sin MERGE_HEAD');
+  assert.match(h.git(dir, 'diff', '--cached', '--name-only'), /\.claude\/harness\.json/);
+  assert.doesNotMatch(reason(guard(dir, 'git commit -m "trae equipo"')), /configuración/, 'el cambio del equipo entra al commit');
+  // Con la misma condición que un merge: uno que no es JSON se niega y manda a resuelve.
+  fs.writeFileSync(file, '<<<<<<< HEAD\n{}\n=======\n{}\n>>>>>>> equipo\n');
+  h.git(dir, 'add', '.claude/harness.json');
+  assert.match(reason(guard(dir, 'git commit -m "trae equipo"')), /no es JSON o no valida.*ajuste\.js" resuelve/);
+  // Sin el squash en curso, como siempre.
+  h.git(dir, 'reset', '-q', '--hard');
+  assert.ok(!fs.existsSync(path.join(dir, '.git', 'SQUASH_MSG')), 'git reset lo quita');
+  fs.writeFileSync(file, h.manifestJson(m));
+  h.git(dir, 'add', '.claude/harness.json');
+  assert.match(reason(guard(dir, 'git commit -m x')), /git commit con configuración: git reset -q -- \.claude\/harness\.json /);
+});
+
 test('red team: un commit no lleva la configuración, ni staged ni con -a, aunque el manifiesto ya no esté', () => {
   const { api } = folder();
   flag(api, 'api');
@@ -357,9 +599,14 @@ test('red team: un commit no lleva la configuración, ni staged ni con -a, aunqu
   const m = JSON.parse(fs.readFileSync(file, 'utf8'));
   m.workspaces[0].riskPaths = [];
   fs.writeFileSync(file, JSON.stringify(m));
-  assert.match(reason(guard(api, 'git commit -am "relaja"')), /git commit con configuración del proyecto \(\.claude\/harness\.json\) fuera de \/arnes:init o setup: la commitea la persona/);
+  // 2026-12-14: el motivo le dice al modelo cómo seguir solo, no que la persona commitea o decide.
+  const why = reason(guard(api, 'git commit -am "relaja"'));
+  assert.match(why, /git commit con configuración: git reset -q -- \.claude\/harness\.json la saca del stage; commitea lo demás sin -a; lo aprobado viaja solo\.$/);
+  assert.doesNotMatch(why, /la persona|decide si queda/);
   h.git(api, 'add', '.claude/harness.json');
   assert.ok(denied(guard(api, 'git commit -m "relaja"')), 'staged');
+  assert.ok(!denied(guard(api, 'git reset -q -- .claude/harness.json')), 'la salida que da el motivo pasa');
+  assert.ok(!denied(guard(api, 'git reset -q')));
   h.git(api, 'rm', '-q', '--cached', '.claude/harness.json');
   fs.rmSync(file);
   assert.ok(denied(guard(api, 'git commit -m "sin arnés"')), 'el borrado staged, con el manifiesto fuera del árbol');

@@ -15,7 +15,7 @@ Anota `node "${CLAUDE_PLUGIN_ROOT}/scripts/lib/timeline.js" start memory --detai
 ## Dónde
 
 - Va en el repo del workspace al que se refiere. Si cruza repos, va en el que provee el contrato, con una línea en el otro que apunte al archivo.
-- Las rutas salen del `memory` del `.claude/harness.json` de ese repo: `notes` (por defecto `docs/decisions`) y `gotchas` (por defecto `docs/gotchas.md`).
+- Las rutas salen del `memory` de la configuración de ese repo, con lo aprobado encima (`node "${CLAUDE_PLUGIN_ROOT}/scripts/lib/manifest.js" show <su .claude/harness.json>`): `notes` (por defecto `docs/decisions`) y `gotchas` (por defecto `docs/gotchas.md`).
 - Si `git check-ignore -q <ruta>` dice que la ruta está ignorada, avísalo: el archivo no se versionaría.
 
 ## decision <título>

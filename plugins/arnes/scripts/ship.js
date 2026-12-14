@@ -23,7 +23,8 @@
 //           falta. Nunca mueve un HEAD: si <rama> ya existe en otro commit, se niega, porque
 //           cambiarse vencería la bandera
 //   stage   git add de los tocados y los borrados de <ws>, sin shell; un archivo que no debe entrar se
-//           queda fuera, y lo dice
+//           queda fuera, y lo dice. Dice también la configuración aprobada que viajará en el commit, que
+//           deliver --commit escribe justo antes de commitear
 //   committed  después del commit de <ws>: el blob de HEAD de cada archivo de la bandera que entró
 //           al commit es el que ella verificó. Un hook pre-commit que reescribe (eslint --fix de
 //           lint-staged) cambiaría lo commiteado sin que el arnés se entere: FALLA con los archivos,
@@ -82,7 +83,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const { requireProject, selectWorkspaces, harnessDir, posix } = require('./lib/manifest.js');
+const { requireProject, selectWorkspaces, harnessDir, posix, MANIFEST } = require('./lib/manifest.js');
 const { matchAny } = require('./lib/glob.js');
 const { git, lines, firstLine, help, die } = require('./lib/exec.js');
 const { refExists, unmerged } = require('./lib/branches.js');
@@ -100,20 +101,28 @@ const entrega = require('./lib/entrega.js');
 const { baselinePath, knownPath } = require('./test-baseline.js');
 const { suspicious } = require('./hooks/guard.js');
 const { configRoot } = require('./lib/configuracion.js');
-const { OWN } = require('./lib/config-propia.js');
+const OWN = posix(MANIFEST);
 const ledger = require('./worktree-ledger.js');
 const { nativeWorktree, nativeRoot, key } = require('./lib/worktree-nativo.js');
 const { readPlan, section, slugOf, unconfirmed, DEV } = require('./lib/plan.js');
 const { estado } = require('./lib/ejemplos.js');
+const { plan: publication, publish, devolver, podar } = require('./lib/ajustes-git.js');
+const ajustes = require('./lib/ajustes.js');
 
 // La configuración del proyecto (lib/configuracion.js) no entra al commit de un issue salvo que esté
 // versionada en el repo y la persona haya aprobado su ajuste en esta entrega (ajuste.js aprueba).
+// Desde la 0.9.0 (2026-12-14) esto vale solo para settings*.json, rules/ y hooks/, que aprobar abre para
+// Edit. El .claude/harness.json no: lo aprobado vive en el almacén (lib/ajustes.js) y viaja con
+// lib/ajustes-git.js publish, solo lo que a la rama le falta. Antes ship subía el archivo entero del
+// árbol, y en 57995e1b era una copia vieja que le quitaba a develop unas 250 líneas; una nota vieja que
+// todavía nombre el manifiesto no lo vuelve a meter.
+const isManifest = (f) => path.basename(f) === 'harness.json' && path.basename(path.dirname(f)) === '.claude';
 function approvedAjusteSet(project) {
   if (!project) return new Set();
   const entries = read(project.root);
   const lastShip = entries.map((e) => e.stage === 'ship' && e.event === 'end' && e.result === 'ok').lastIndexOf(true);
   const slice = lastShip >= 0 ? entries.slice(lastShip + 1) : entries;
-  const files = slice.filter((e) => e.stage === 'ajuste' && e.result === 'aprobado' && Array.isArray(e.archivos)).flatMap((e) => e.archivos);
+  const files = slice.filter((e) => e.stage === 'ajuste' && e.result === 'aprobado' && Array.isArray(e.archivos)).flatMap((e) => e.archivos).filter((f) => !isManifest(f));
   return new Set(files.map((f) => key(path.resolve(project.root, f))));
 }
 
@@ -132,7 +141,9 @@ function approvedConfigAt(project, gitRoot, absPath) {
 }
 
 const isConfig = (ws, f, project = null) => Boolean(configRoot(path.join(ws.dir, f))) && !(project && approvedConfigAt(project, ws.gitRoot, path.join(ws.dir, f)));
-const CONFIG_OUT = 'la configuración del proyecto se queda fuera del commit; la commitea la persona si la quiere';
+// 2026-12-14: decía «la commitea la persona si la quiere», y la persona terminaba corriendo git por un
+// archivo del arnés. Lo aprobado del harness.json viaja solo (publish); lo demás se queda como está.
+const CONFIG_OUT = 'la configuración que no se aprobó se queda fuera del commit, tal como está';
 
 const COMMITLINT = ['commitlint.config.js', 'commitlint.config.cjs', 'commitlint.config.mjs', 'commitlint.config.ts', '.commitlintrc', '.commitlintrc.json', '.commitlintrc.yml', '.commitlintrc.yaml', '.commitlintrc.js'];
 
@@ -145,8 +156,10 @@ function harnessFile(ws, f, project = null) {
 
 // Workspaces adoptables con tocados, en orden de commit: proveen contrato (back) → sin contrato →
 // lo consumen (front). Dentro de cada grupo, el orden del manifiesto. Un workspace cuyos cambios son
-// todos del arnés no se entrega: va a `left`, si se pasa, con sus archivos, porque los commitea la
-// persona; antes se colaba en ship, pedía verificarse y revisarse, y el stage fallaba sin nada que commitear.
+// todos del arnés no se entrega: va a `left`, si se pasa, con sus archivos, que se quedan como están
+// (2026-12-14: antes decía que los commiteaba la persona); antes se colaba en ship, pedía verificarse y revisarse, y el stage fallaba sin nada que commitear.
+// Un repo cuyo único cambio es un ajuste aprobado tampoco (2026-12-14): el ajuste no está en el árbol, y
+// viaja con la entrega siguiente de ese repo que sí lleve cambios (stage, lib/ajustes-git.js publish).
 function shipping(project, left = null) {
   const rank = (ws) => (ws.contract && ws.contract.provides ? 0 : ws.contract && ws.contract.consumes ? 2 : 1);
   const out = [];
@@ -155,14 +168,12 @@ function shipping(project, left = null) {
     if (t.error) die(`ship: ${t.error}`);
     const d = deleted(ws, 'HEAD');
     if (d.error) die(`ship: ${d.error}`);
-    const ownDirty = approvedConfigAt(project, ws.gitRoot, path.join(ws.dir, OWN)) && Boolean(git(ws.dir, ['diff', '--name-only', '--relative', 'HEAD', '--', OWN]).stdout.trim());
-    const tFiles = ownDirty && !t.files.includes(OWN) ? [...t.files, OWN].sort() : t.files;
-    const all = [...tFiles, ...d.files];
+    const all = [...t.files, ...d.files];
     if (all.length && all.every((f) => harnessFile(ws, f, project))) {
       if (left) left.push({ ws, files: all });
       continue;
     }
-    if (all.length) out.push({ ws, files: tFiles, gone: d.files });
+    if (all.length) out.push({ ws, files: t.files, gone: d.files });
   }
   return out.map((x, i) => ({ ...x, i })).sort((a, b) => rank(a.ws) - rank(b.ws) || a.i - b.i);
 }
@@ -282,7 +293,7 @@ function ejemplosDe(project, wss) {
 function check(project) {
   const left = [];
   const list = shipping(project, left);
-  for (const x of left) console.log(`- ${x.ws.name} no entra: solo cambió configuración o archivos del arnés (${x.files.join(', ')}); los commitea la persona si los quiere`);
+  for (const x of left) console.log(`- ${x.ws.name} no entra: solo cambió configuración o archivos del arnés (${x.files.join(', ')}), que se quedan como están`);
   if (!list.length) {
     const up = unpushed(project);
     const toMerge = mergeMode(project) === 'local' ? up.filter((x) => (unmerged(x.ws.gitRoot, x.branch, [defaultOf(x.ws)]) || []).length) : [];
@@ -354,7 +365,8 @@ function check(project) {
     }
     const rep = path.join(harnessDir(project), 'review', `ronda-${rv.round}.md`);
     stops.push(entrega.blockersStop(rv, fs.existsSync(rep) ? fs.readFileSync(rep, 'utf8') : '', 3));
-    // La regla tal cual para la propuesta de configuración (ajuste.js propone) y el Edit con el «corrígelo».
+    // La regla tal cual para la propuesta de configuración: el modelo la agrega al borrador de ajuste.js
+    // propone, y el «corrígelo» la aprueba (ajuste.js aprueba la guarda fuera del árbol).
     for (const c of rv.convenciones || []) console.log(`regla propuesta: ${c.ws} · ${c.manifest} · ${JSON.stringify(c.regla)}`);
   } else if ([...reviews.values()].some((r) => !r.ok)) fix.push('revisar');
   const todo = [...slugs.map((s) => `integrar ${s}`), ...fix];
@@ -468,9 +480,20 @@ function stage(project, wsName) {
     const r = git(ws.gitRoot, ['reset', '-q', '--', ...before]);
     if (r.status !== 0) die(`ship: no pude sacar del stage la configuración de ${ws.name}: ${firstLine(r.stderr)}`);
   }
+  // Lo aprobado del manifiesto de este repo que la rama todavía no trae, sobre el archivo de HEAD (paso 1.6,
+  // 2026-12-14). Va después de sacar del stage la configuración: lo que alguien dejó ahí del manifiesto
+  // sale, y entra solo lo publicado. El manifiesto de composición de una carpeta no es el de ningún
+  // workspace: sus ajustes quedan locales.
+  // Aquí solo se dice: el archivo se escribe justo antes del commit (deliverCommit, lib/ajustes-git.js
+  // publish), así que una entrega preparada que nunca llega al commit no lo deja modificado (2026-12-14).
+  const pub = ws.manifest ? publication(ws.manifest) : null;
+  const published = Boolean(pub && pub.detalles.length && (pub.state === 'escribe' || pub.state === 'escrito'));
+  const ownRel = ws.manifest ? posix(path.relative(ws.gitRoot, ws.manifest)) : null;
   const fromRoot = (f) => posix(path.relative(ws.gitRoot, path.join(ws.dir, f)));
-  const out = [...new Set([...config.map(fromRoot), ...before])].sort();
+  const out = [...new Set([...config.map(fromRoot), ...before])].filter((f) => !(published && f === ownRel)).sort();
   if (out.length) console.log(`${ws.name}: ${CONFIG_OUT}: ${out.join(', ')}`);
+  if (published) console.log(`${ws.name}: viaja en el commit la configuración aprobada: ${pub.detalles.join('; ')}`);
+  for (const n of pub ? pub.notes : []) console.log(n);
   const staged = git(ws.gitRoot, ['diff', '--cached', '--name-status']);
   console.log(`${ws.name}: ${lines(staged.stdout).length} archivo(s) en el stage`);
   for (const l of lines(staged.stdout)) console.log(`  ${l}`);
@@ -614,6 +637,8 @@ function addToReport(file, title, text) {
 // Los archivos que esta entrega commiteó o sube, por workspace: el end ship ok los anota, y son lo que
 // después se puede retocar sin plan nuevo (lib/timeline.js retouchable).
 function delivered(d, name, files) {
+  // El manifiesto que publicó la entrega no es trabajo del pedido que se retoque sin plan (2026-12-14).
+  files = files.filter((f) => f !== OWN);
   if (!files.length) return;
   d.entregados = { ...(d.entregados || {}), [name]: [...new Set([...((d.entregados || {})[name] || []), ...files])].sort() };
 }
@@ -640,7 +665,10 @@ function deliverPrepare(project, o, say) {
     fs.writeFileSync(rep.file, '# Entrega\n');
     I.record(project, { files: [rep.file] });
   }
-  const d = { at: fresh ? new Date().toISOString() : prev.at, informe: rep.file, frase: rep.first, soloCommit: Boolean(o.soloCommit) };
+  // Los ajustes que viajaron en un commit de una entrega anterior que no se subió (la persona dijo que no
+  // al push) siguen esperando su marca: se marcan cuando ese commit salga en un push (2026-12-14).
+  const waiting = prev && Array.isArray(prev.viajaron) ? prev.viajaron.filter((v) => !v.subido) : [];
+  const d = { at: fresh ? new Date().toISOString() : prev.at, informe: rep.file, frase: rep.first, soloCommit: Boolean(o.soloCommit), viajaron: waiting.length ? waiting : undefined };
   const save = (extra = {}) => {
     fs.mkdirSync(shipDir(project), { recursive: true });
     fs.writeFileSync(deliveryFile(project), JSON.stringify({ ...d, ...extra }, null, 2) + '\n');
@@ -701,6 +729,7 @@ function deliverPrepare(project, o, say) {
     }
   }
   const risk = Object.fromEntries(list.map(({ ws, files }) => [ws.name, riskFiles(project, ws, files)]));
+  // Lo que viaja de la configuración aprobada lo escribe deliver --commit, y ahí se anota (publicado).
   save({ order: list.map((x) => x.ws.name), risk, sinRevisor: c.out.includes(NO_REVIEW) || undefined });
   const order = list.map((x) => `"${x.ws.name}"`).join(', ');
   say(`siguiente: escribe con Write ${posix(messagesFile(project))} con un mensaje por workspace (${order}): { "<ws>": { "asunto": "…", "cuerpo": "…"${o.soloCommit ? '' : ', "mr": { "titulo": "…", "descripcion": "qué cambia" }'} } }, con la convención de commits de arriba, y corre ship.js deliver --commit`);
@@ -737,12 +766,28 @@ function deliverCommit(project, say) {
       finish(project, d, 'fail', `${name} sin verificación vigente`, say);
       return 1;
     }
+    // Lo aprobado del manifiesto que a la rama le falta se escribe aquí, justo antes del commit, y no al
+    // preparar (2026-12-14): una entrega preparada que nunca llega al commit (el turno terminó, o algo
+    // falló antes) no deja el archivo modificado. No vence la bandera: el manifiesto no es un tocado y la
+    // configuración efectiva es la misma. En un monorepo, el segundo workspace del mismo repo ya no tiene
+    // nada que publicar: lo llevó el primero.
+    const pub = ws.manifest ? publish(ws.manifest) : null;
+    const viaja = Boolean(pub && pub.detalles.length && (pub.state === 'escribe' || pub.state === 'escrito'));
     const r = git(ws.dir, ['commit', '-m', String(m.asunto).trim(), ...(m.cuerpo && String(m.cuerpo).trim() ? ['-m', String(m.cuerpo).trim()] : [])]);
     if (r.status !== 0) {
+      if (viaja) devolver(ws.manifest, pub.text);
       say(`FALLA ${name}: el commit no se hizo:\n${(r.stderr || r.stdout).trim()}`);
       say('siguiente: si un hook del repo rechazó el mensaje (commitlint), corrige mensajes.json y repite ship.js deliver --commit una vez; si rechazó otra cosa, dilo en una línea y decide la persona');
       finish(project, d, 'fail', `el commit de ${name} falló`, say);
       return 1;
+    }
+    // Qué ajustes viajaron y en qué commit, antes de comprobar lo commiteado: el commit ya los lleva. Se
+    // marcan publicados cuando su push salga bien (deliverPush), no aquí: un commit que nunca sale no
+    // publicó nada (2026-12-14).
+    if (viaja) {
+      d.publicado = [...(d.publicado || []), `${pub.name} · configuración: ${pub.detalles.join('; ')}`];
+      d.viajaron = [...(d.viajaron || []), { manifest: posix(ws.manifest), repo: posix(ws.gitRoot), ids: pub.ids, sha: git(ws.gitRoot, ['rev-parse', 'HEAD']).stdout.trim() }];
+      fs.writeFileSync(deliveryFile(project), JSON.stringify({ ...d, commits }, null, 2) + '\n');
     }
     const log = git(ws.dir, ['log', '-1', '--stat']);
     addToReport(d.informe, `Commit de ${name}`, log.stdout);
@@ -761,6 +806,9 @@ function deliverCommit(project, say) {
     done.push(name);
   }
   fs.writeFileSync(deliveryFile(project), JSON.stringify({ ...d, commits, committedAt: d.committedAt || new Date().toISOString() }, null, 2) + '\n');
+  // La configuración aprobada que viajó en estos commits, con el detalle que aprobó la persona.
+  const publicado = Array.isArray(d.publicado) ? d.publicado : [];
+  for (const l of publicado) say(l);
   if (d.soloCommit) {
     finish(project, d, 'ok', `solo commit: ${done.join(', ')}`, say);
     return 0;
@@ -789,7 +837,8 @@ function deliverCommit(project, say) {
   for (const [name, list] of Object.entries(d.risk || {}).filter(([, l]) => push && l.length)) say(`aviso: ${name} toca zonas de riesgo (${list.join(', ')}) y la entrega va sin MR: ${RISK}, y el sí de la persona es esa revisión`);
   for (const l of unconfirmed(readPlan(project))) say(`aviso: el dev decidió algo que el plan no decía y nadie confirmó: ${l.replace(DEV, '').trim()}`);
   for (const l of (d.sinRevisor ? {} : readJsonFile(path.join(harnessDir(project), 'review.json')) || {}).defectos || []) say(`aviso: la revisión vio un posible defecto de lógica, que no bloquea: ${l}`);
-  say(pushQuestion(project, mergeMode(project) === 'push' ? '' : ' (lo de arriba)'));
+  const config = 'con la configuración aprobada que viaja en el commit';
+  say(pushQuestion(project, mergeMode(project) === 'push' ? (publicado.length ? `, ${config} (lo de arriba)` : '') : publicado.length ? ` (lo de arriba, ${config})` : ' (lo de arriba)'));
   return 0;
 }
 
@@ -861,6 +910,45 @@ function updateMr(cli, ws, ref, body) {
 // cuando su worktree ya no existe.
 const mainOf = (ws) => posix(ledger.mainCheckout(ws.gitRoot));
 
+// La poda al cerrar una entrega (paso 1.7, 2026-12-14): de los ajustes guardados de cada repo subido se
+// quita lo que ya está en origin/<rama por defecto> y en el HEAD de su checkout principal (lib/ajustes-git.js
+// podar, que sin ajustes no lanza git). Lo de esta entrega todavía no llegó a la rama por defecto: se
+// quita en una entrega o un arranque posteriores. No le dice nada a la persona: una nota en la timeline.
+function pruneDelivered(project, wss) {
+  const seen = new Set();
+  for (const ws of wss) {
+    if (!ws.manifest || seen.has(ws.manifest)) continue;
+    seen.add(ws.manifest);
+    try {
+      const r = podar(ws.manifest, ws.defaultBranch || null);
+      if (r.quitados.length) append(project.root, { event: 'note', stage: 'ajuste', result: 'podado', detail: `${ws.name}: ${r.quitados.join('; ')} · ya está en origin y en el checkout principal` });
+    } catch {
+      /* la poda nunca frena la entrega */
+    }
+  }
+}
+
+// Un ajuste se publica una vez (2026-12-14): los que viajaron en un commit de este repo quedan marcados en
+// el almacén cuando su push sale bien, con la rama subida y el commit que los llevó, y ship ya no los
+// vuelve a escribir (lib/ajustes-git.js plan). Sin la marca, un ajuste que llegó a develop y que el equipo
+// después quitó ahí volvía en cada entrega siguiente desde esta máquina. Solo si ese commit está en lo que
+// se subió; uno de una entrega anterior que todavía no salió espera a su push. Nunca frena la entrega.
+function markTraveled(project, d, ws, rama) {
+  const mine = (d.viajaron || []).filter((v) => !v.subido && key(v.repo) === key(ws.gitRoot));
+  if (!mine.length) return;
+  for (const v of mine) {
+    if (git(ws.gitRoot, ['merge-base', '--is-ancestor', v.sha, 'HEAD']).status !== 0) continue;
+    try {
+      ajustes.marcar(path.dirname(path.dirname(v.manifest)), v.ids, { rama, sha: v.sha });
+      v.subido = true;
+    } catch {
+      /* sin marca, el ajuste vuelve a viajar en la entrega siguiente, como antes */
+    }
+  }
+  const saved = readJsonFile(deliveryFile(project));
+  if (saved) fs.writeFileSync(deliveryFile(project), JSON.stringify({ ...saved, viajaron: d.viajaron }, null, 2) + '\n');
+}
+
 // opts: { sinMr, a }. Sin MR, por la entrega push del manifiesto o porque la persona lo pidió en su
 // mensaje («solo sube sin MR», «súbelo a base-main»): sube la rama del issue, o con un destino (--a, o
 // integration.targetBranch) la lleva a esa rama como avance directo, nunca con force; no abre MR, el
@@ -911,6 +999,7 @@ function deliverPush(project, say, keep = false, opts = {}) {
       finish(project, d, 'fail', `el push de ${ws.name} falló`, say);
       return 1;
     }
+    markTraveled(project, d, ws, target || branchOf(ws));
     if (target) {
       say(`${ws.name}: ${branchOf(ws)} subida a origin/${target}, como avance directo y sin MR`);
       continue;
@@ -918,6 +1007,7 @@ function deliverPush(project, say, keep = false, opts = {}) {
     I.record(project, { pushed: [{ repo: mainOf(ws), branch: branchOf(ws), sha: git(ws.gitRoot, ['rev-parse', 'HEAD']).stdout.trim() }] });
     say(`${ws.name}: ${branchOf(ws)} subida a origin${noMr ? ', sin MR' : ''}`);
   }
+  pruneDelivered(project, wss);
   const issues = (args) => (spawnSync(process.execPath, [path.join(__dirname, 'issues.js'), ...args], { cwd: process.cwd(), encoding: 'utf8' }).stdout || '').trimEnd();
   if (noMr) {
     const how = target ? `push a ${target}, sin MR` : 'push sin MR';

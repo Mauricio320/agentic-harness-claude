@@ -114,6 +114,39 @@ test('result fail → 1; la bandera no vence por tiempo: vale mientras HEAD y co
   assert.equal(r.status, 0, r.stderr);
 });
 
+// Desde la 0.9.0 un ajuste aprobado no toca el archivo (lib/ajustes.js): la huella de las reglas se
+// calcula sobre la configuración efectiva, para que un ajuste guardado siga venciendo la verificación.
+test('la huella de las reglas cambia cuando cambia un ajuste guardado', () => {
+  const ajustes = require('../scripts/lib/ajustes.js');
+  const { rulesHash } = require('../scripts/gate-flag.js');
+  const { dir, flag } = repo();
+  const file = path.join(dir, '.claude', 'harness.json');
+  const base = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const guarda = (detalle, change) => {
+    const despues = JSON.parse(JSON.stringify(base));
+    change(despues.workspaces[0]);
+    ajustes.record(dir, { detalle, ops: ajustes.diff(base, despues) }, base);
+  };
+  assert.equal(gate(dir, ['write', 'api', '--result', 'pass']).status, 0);
+  // Lo que el gate no lee (las rutas de riesgo) no vence la bandera, como desde la 0.8.8.
+  guarda('zonas', (w) => void (w.riskPaths = ['src/**']));
+  assert.equal(gate(dir, ['check', 'api']).status, 0);
+  // Un comando del gate, sí.
+  guarda('otro typecheck', (w) => void (w.commands.typecheck = ['tsc -p otro.json']));
+  const r = gate(dir, ['check', 'api']);
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /la configuración del arnés cambió desde la verificación/);
+  // Una bandera escrita hasta la 0.8.7 lleva la huella del archivo entero: un ajuste guardado también la vence.
+  fs.rmSync(ajustes.storePath(dir));
+  assert.equal(gate(dir, ['write', 'api', '--result', 'pass']).status, 0);
+  const f = JSON.parse(fs.readFileSync(flag, 'utf8'));
+  f.rules = rulesHash([file, file]);
+  fs.writeFileSync(flag, JSON.stringify(f));
+  assert.equal(gate(dir, ['check', 'api']).status, 0, 'sin ajustes, la huella vieja vale');
+  guarda('zonas', (w) => void (w.riskPaths = ['src/**']));
+  assert.match(gate(dir, ['check', 'api']).stderr, /la configuración del arnés cambió desde la verificación/);
+});
+
 test('usos inválidos → 2', () => {
   const { dir } = repo();
   for (const args of [['write', 'api'], ['write', 'api', '--result', 'verde'], ['check'], ['borrar', 'api'], ['check', 'nadie']]) {

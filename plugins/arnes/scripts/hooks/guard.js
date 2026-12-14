@@ -12,8 +12,14 @@
 //   git restore, git checkout de rutas y git checkout o switch forzados, si botan cambios sin
 //   commitear de archivos trackeados · git stash drop o clear con algo en la pila ·
 //   fuera de init o setup en curso, en un proyecto del arnés: cualquier comando que escriba, borre o
-//   mueva su configuración (lib/configuracion.js; por el shell solo se lee), o la carpeta que la
-//   tiene, y el git commit que la lleva (también sin el manifiesto en el árbol) ·
+//   mueva su configuración (lib/configuracion.js; por el shell solo se lee, también con sed sin -i o
+//   awk sin escribir), o la carpeta que la tiene, y el git commit que la lleva (también sin el
+//   manifiesto en el árbol; con un merge, rebase o cherry-pick en curso pasa si cada harness.json que
+//   entra es JSON y valida, y lo mismo su --continue). Devolver un harness.json a git (restore,
+//   checkout HEAD --, reset) pasa, salvo con --ours, --theirs u otra fuente, o en conflicto; si descarta
+//   una edición del árbol, antes deja una copia en <.git común>/arnes/antes/ (keepBeforeBack). Sacar del
+//   stage cualquier archivo de configuración pasa. El almacén de lo aprobado (<.git común>/arnes/) solo se
+//   lee, también con init en curso ·
 //   git clean -f · git branch -D de una rama con commits fuera de su destino ·
 //   git worktree remove de un worktree cuya rama tiene commits fuera de su destino ·
 //   cualquier comando cuyos argumentos nombren la ruta de un archivo de secretos (los de
@@ -42,7 +48,7 @@ const os = require('os');
 const path = require('path');
 const { run, deny } = require('../lib/hook.js');
 const { pieces, command, nestedCommand, tokenize, exeName } = require('../lib/shell.js');
-const { loadProject, resolveWorkspace } = require('../lib/manifest.js');
+const { loadProject, resolveWorkspace, validate } = require('../lib/manifest.js');
 const { git, lines } = require('../lib/exec.js');
 const { mergeTargets, unmerged, refExists } = require('../lib/branches.js');
 const { checkFlag } = require('../gate-flag.js');
@@ -51,7 +57,8 @@ const { targetsOf } = require('./worktree-remove.js');
 const { secretPath, maskedFile, deniedText } = require('./read-guard.js');
 const { touchesDatabase, localDb } = require('../lib/database.js');
 const { nativeWorktree } = require('../lib/worktree-nativo.js');
-const { CONFIG_SPEC, configRoot, configHome, prepAt, AJUSTE, AJUSTE_JS } = require('../lib/configuracion.js');
+const { CONFIG_SPEC, configRoot, storeRoot, configHome, prepAt, AJUSTE, AJUSTE_JS } = require('../lib/configuracion.js');
+const ajustesLib = require('../lib/ajustes.js');
 
 const CD = new Set(['cd', 'chdir', 'pushd', 'set-location', 'sl', 'push-location']);
 const LISTERS = new Set(['ls', 'dir', 'rm', 'get-childitem', 'gci', 'remove-item', 'test', '[', 'stat', 'test-path', 'get-item', 'gi']);
@@ -326,6 +333,13 @@ function judgeGit(args, dir) {
   if (sub === 'push' && (['--delete', '--prune', '--mirror'].some((o) => rest.includes(o)) || shortHas(rest, 'd') || rest.some((a) => /^:./.test(a)))) {
     return 'el push que borra ramas del remoto las quita para todos. Si de verdad hace falta, lo corre la persona en su terminal.';
   }
+  // Devolver el manifiesto a git no pierde nada que importe: lo aprobado vive fuera del árbol
+  // (backToGit, más abajo). judgeConfig ya negó las formas con un lado o con el archivo en conflicto.
+  const back = (sub === 'restore' || sub === 'checkout') && backToGit(g);
+  if (back && !back.sides && liveConfig(back.files, g.dir)) {
+    keepBeforeBack(g, back.files.filter(manifestAt));
+    return null;
+  }
   if (sub === 'restore') return judgeRestore(g.dir, rest);
   if (sub === 'checkout' || sub === 'switch') return judgeCheckout(g.dir, rest, sub);
   if (sub === 'stash') return judgeStash(g.dir, rest);
@@ -335,6 +349,9 @@ function judgeGit(args, dir) {
   if (sub === 'branch') return judgeBranchDelete(g.dir, rest);
   if (sub === 'worktree') return judgeWorktreeRemove(g.dir, rest);
   if (sub === 'commit') return judgeConfigCommit(g.dir, rest) || judgeCommit(g.dir, args);
+  // Cerrar un merge, un rebase o un cherry-pick también commitea lo del stage: el mismo juicio de la
+  // configuración que un commit (2026-12-14). Antes no pasaban por ninguno.
+  if (['merge', 'rebase', 'cherry-pick'].includes(sub) && rest.includes('--continue')) return judgeConfigCommit(g.dir, [], `git ${sub} --continue`);
   if (sub === 'add') return judgeAdd(g.dir, rest);
   return null;
 }
@@ -398,7 +415,42 @@ function judgeSecrets(cmd, piece, dir, namesOnly = false, line = { calm: false, 
 // Comparar la configuración con la del checkout principal (cmp, fc, Compare-Object, un hash) o
 // recorrerla en un bucle (for f in r/.claude/rules/*) también es leerla: el guard lo negaba, y el
 // modelo lo contaba como un error del arnés (sesiones del 2026-11-25).
-const READERS = new Set(['cat', 'type', 'get-content', 'gc', 'head', 'tail', 'less', 'more', 'grep', 'egrep', 'rg', 'select-string', 'sls', 'findstr', 'jq', 'wc', 'diff', 'ls', 'dir', 'get-childitem', 'gci', 'stat', 'test-path', 'echo', 'printf', 'write-output', 'nl', 'cut', 'file', 'test', '[', 'get-item', 'gi', 'cmp', 'fc', 'compare-object', 'sha256sum', 'md5sum', 'get-filehash', 'for', 'foreach']);
+const READERS = new Set(['cat', 'type', 'get-content', 'gc', 'head', 'tail', 'less', 'more', 'grep', 'egrep', 'rg', 'select-string', 'sls', 'findstr', 'jq', 'wc', 'diff', 'ls', 'dir', 'get-childitem', 'gci', 'stat', 'test-path', 'echo', 'printf', 'write-output', 'nl', 'cut', 'file', 'test', '[', 'get-item', 'gi', 'cmp', 'fc', 'compare-object', 'sha256sum', 'md5sum', 'get-filehash', 'for', 'foreach', 'sed', 'awk']);
+
+// sed y awk leen, salvo cuando escriben ellos mismos: sed con -i o --in-place, o con un script que usa
+// w, W o e (escribir a un archivo, ejecutar); awk con >, | o system() en su programa. Un script de
+// archivo (-f) no se ve, y una opción que no está aquí tampoco se sabe qué hace: no leen. Los regex del
+// script (/.../) no cuentan, y lo dudoso cuenta como escribir: el motivo dice cómo leerla igual. Desde
+// el 2026-12-14: el guard negaba un sed -n 1,30p sobre el harness.json (57995e1b).
+const SED_FLAG = /^-[nErsuz]+$|^--(quiet|silent|regexp-extended|separate|unbuffered|null-data|posix|debug|sandbox)$/;
+const outsideRegex = (script) => script.replace(/\\./g, '').replace(/\/[^/]*\//g, '');
+function sedReads(args) {
+  const scripts = [];
+  let words = 0;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === '--') break;
+    if (a === '-e' || a === '--expression' || /^-[nErsuz]*e$/.test(a)) scripts.push(args[++i] || '');
+    else if (a.startsWith('--expression=')) scripts.push(a.slice('--expression='.length));
+    else if (a.startsWith('-')) {
+      if (!SED_FLAG.test(a)) return false;
+    } else if (!scripts.length && !words++) scripts.push(a);
+  }
+  return scripts.every((s) => !/[wWe]/.test(outsideRegex(s)));
+}
+function awkReads(args) {
+  let program = null;
+  for (let i = 0; i < args.length && program === null; i++) {
+    const a = args[i];
+    if (a === '-F' || a === '-v') i++;
+    else if (/^-[Fv]./.test(a)) continue;
+    else if (a.startsWith('-')) return false;
+    else program = a;
+  }
+  return program !== null && !/[>|]|system/.test(outsideRegex(program.replace(/"(\\.|[^"\\])*"/g, '""')));
+}
+const ITSELF = { sed: sedReads, awk: awkReads };
+const reader = (exe, args) => READERS.has(exe) && (!ITSELF[exe] || ITSELF[exe](args));
 const GIT_READS = new Set(['diff', 'log', 'show', 'status', 'blame', 'ls-files', 'cat-file', 'grep']);
 // git stash que guarda o devuelve lo que hay (push, pop, apply) o lo muestra: la copia que el arnés
 // lleva al worktree no se pierde, y frenaba cambiar de rama para llevar el trabajo a develop. drop y
@@ -418,7 +470,7 @@ function readsOnly(all, dir, dialect) {
     if (KEYWORDS.has(exe)) return true;
     if (redirectTargets(args).some((t) => !SINKS.test(t))) return false;
     if (exe === 'git') return GIT_READS.has(splitGit(args, dir).sub);
-    return READERS.has(exe) || CD.has(exe);
+    return reader(exe, args) || CD.has(exe);
   });
 }
 const MOVERS = new Set(['rm', 'rmdir', 'del', 'erase', 'rd', 'remove-item', 'ri', 'mv', 'move', 'move-item', 'mi', 'ren', 'rename', 'rename-item', 'rni']);
@@ -445,16 +497,124 @@ const holdsConfig = (abs) =>
   !/[\\/]\.claude[\\/]worktrees[\\/]/i.test(abs) &&
   (fs.existsSync(path.join(abs, '.claude', 'harness.json')) || (path.basename(abs) === '.claude' && fs.existsSync(path.join(abs, 'harness.json'))));
 
-const CONFIG_WHY = `es configuración del proyecto (las reglas del arnés, o los permisos, hooks o reglas de Claude Code): fuera de /arnes:init, setup o un ajuste aprobado, por el shell solo se lee. ${AJUSTE}`;
+// El motivo dice las dos salidas en una frase: leerla (Read, o manifest.js show, cuyo JSON sí se puede
+// pasar por un pipe a un intérprete) y cambiarla (ajuste.js propone). En fc8c2e3f y 9ad32965 (2026-12) el
+// modelo, negado, probó node -e y python -c sobre el archivo, y terminó pidiéndole git a la persona.
+const MANIFEST_JS = path.join(__dirname, '..', 'lib', 'manifest.js');
+// 2026-12-14: recortado (la negativa rondaba los 1.300 caracteres). Cómo leerla y cambiarla lo dice AJUSTE;
+// aquí queda lo propio del shell: el JSON de show sí pasa por un pipe a un intérprete.
+const CONFIG_WHY = `es configuración del proyecto: por el shell solo se lee, y el JSON de show sí pasa por un pipe a jq, node o python. ${AJUSTE}`;
+// Quedarse con un lado de un harness.json en conflicto pierde las líneas del otro (57995e1b).
+const SIDES = `el .claude/harness.json en conflicto no se resuelve quedándose con un lado, que pierde las líneas del otro: júntalos con node "${AJUSTE_JS}" resuelve, que deja el resultado en el stage.`;
+
+// ¿La ruta es un manifiesto (<raíz>/.claude/harness.json)?
+const manifestAt = (abs) => path.basename(abs).toLowerCase() === 'harness.json' && path.basename(path.dirname(abs)).toLowerCase() === '.claude';
+
+// Devolver el manifiesto a como lo trae git: desde la 0.9.0 lo aprobado vive fuera del árbol
+// (lib/ajustes.js), así que dejar el archivo como en HEAD no cambia ninguna regla. En 57995e1b,
+// 9ad32965 y c97beca0 (2026-12) el guard negó git restore --staged, git checkout -- y git restore
+// --source=HEAD sobre el harness.json, y la sesión le pidió git a la persona (2026-12-14). Solo estas
+// formas, y solo si todas las rutas que nombra son manifiestos: en settings*.json, rules/ y hooks/ un
+// cambio aprobado vive en el archivo hasta el commit, y devolverlo lo desharía.
+//   git restore [--staged] [--worktree] [--source=HEAD] [--] <manifiesto>...
+//   git checkout [HEAD] -- <manifiesto>...
+//   git reset [HEAD] [--] <manifiesto>...
+// (las tres admiten -q). → { files } si es una de esas formas; { files, sides } con --ours o --theirs
+// sobre un manifiesto; null si no.
+// Sacar del stage (git restore --staged sin --worktree ni otra fuente, y git reset [HEAD] -- <rutas>) no
+// cambia el árbol, así que tampoco deshace nada aprobado en settings*.json, rules/ o hooks/: pasa con
+// cualquier archivo de configuración, solo o junto a otros (2026-12-14). Antes la única forma de sacar esos
+// archivos del stage era git reset -q sin rutas, que saca todo. → { files, unstage: true }
+const BACK = new Set(['restore', 'checkout', 'reset']);
+const QUIET = new Set(['-q', '--quiet']);
+function backToGit(g) {
+  if (!BACK.has(g.sub)) return null;
+  const dd = g.rest.indexOf('--');
+  const before = dd >= 0 ? g.rest.slice(0, dd) : g.rest;
+  const after = dd >= 0 ? g.rest.slice(dd + 1) : [];
+  const words = [];
+  let other = false;
+  let staged = false;
+  let worktree = false;
+  for (let i = 0; i < before.length; i++) {
+    const a = before[i];
+    if (!a.startsWith('-')) words.push(a);
+    else if (QUIET.has(a)) continue;
+    else if (g.sub !== 'restore') other = true;
+    else if (a === '-s' || a === '--source') other = other || before[++i] !== 'HEAD';
+    else if (!['--staged', '--worktree', '--source=HEAD', '-sHEAD'].includes(a) && !/^-[SW]+$/.test(a)) other = true;
+    else {
+      staged = staged || a === '--staged' || /^-[SW]*S/.test(a);
+      worktree = worktree || a === '--worktree' || /^-[SW]*W/.test(a);
+    }
+  }
+  // Antes de -- checkout y reset admiten solo HEAD; checkout sin -- no, porque una palabra puede ser
+  // una rama. reset sin --: HEAD y las rutas, y una rama cuenta como una ruta que no es el manifiesto.
+  const tree = words[0] === 'HEAD' ? 1 : 0;
+  let paths;
+  if (g.sub === 'restore') paths = [...words, ...after];
+  else if (dd >= 0) {
+    if (words.length > tree) other = true;
+    paths = after;
+  } else {
+    if (g.sub === 'checkout') other = true;
+    paths = words.slice(tree);
+  }
+  const files = paths.map((p) => toPath(g.dir, p));
+  const unstage = !other && (g.sub === 'reset' || (g.sub === 'restore' && staged && !worktree));
+  if (!files.length || !(files.every(manifestAt) || (unstage && files.some((f) => configRoot(f))))) return null;
+  if (g.sub !== 'reset' && g.rest.some((a) => a === '--ours' || a === '--theirs')) return { files, sides: true };
+  return other ? null : { files, unstage };
+}
+
+// Antes de devolver a git el contenido del árbol de un manifiesto, una copia en <.git común>/arnes/antes/
+// (lib/ajustes.js keepCopy), si el archivo del árbol difiere de lo que quedaría. 2026-12-14: desde la 0.9.0
+// una edición sin commitear del harness.json solo puede ser de la persona, y el modelo podría descartarla
+// sin querer con un comando que el guard ya deja pasar. No pregunta y no niega por esto: una copia que no
+// se pudo hacer no frena el comando. Solo las formas que tocan el árbol: git restore sin --staged (o con
+// --worktree) y git checkout [HEAD] --; git restore --staged y git reset solo sacan del stage.
+// Lo que quedaría: HEAD con --source=HEAD, con --staged --worktree o con checkout HEAD --; si no, el stage.
+function keepBeforeBack(g, files) {
+  const rest = g.rest.slice(0, g.rest.includes('--') ? g.rest.indexOf('--') : g.rest.length);
+  let fromHead = false;
+  if (g.sub === 'restore') {
+    const short = rest.filter((a) => /^-[SW]+$/.test(a)).join('');
+    const staged = rest.includes('--staged') || short.includes('S');
+    const worktree = rest.includes('--worktree') || short.includes('W');
+    if (staged && !worktree) return;
+    fromHead = staged || rest.some((a, i) => a === '--source=HEAD' || a === '-sHEAD' || ((a === '-s' || a === '--source') && rest[i + 1] === 'HEAD'));
+  } else if (g.sub === 'checkout') fromHead = rest.find((a) => !a.startsWith('-')) === 'HEAD';
+  else return;
+  const lf = (t) => t.replace(/\r\n/g, '\n');
+  for (const file of files) {
+    try {
+      if (!fs.existsSync(file)) continue;
+      const root = path.dirname(path.dirname(file));
+      const shown = git(root, ['show', `${fromHead ? 'HEAD' : ''}:./.claude/harness.json`]);
+      if (shown.status !== 0) continue; // sin versión en git: el comando no tiene qué devolver
+      const tree = fs.readFileSync(file);
+      if (lf(tree.toString('utf8')) === lf(shown.stdout)) continue;
+      ajustesLib.keepCopy(root, tree);
+    } catch {
+      /* la copia nunca frena el comando */
+    }
+  }
+}
+
+// ¿Alguno de esos archivos está en conflicto en el índice? Solo corre con un comando que devuelve el
+// manifiesto a git: devolverlo en medio de un conflicto también se queda con un lado.
+const unmergedAt = (dir, files) => lines(git(dir, ['ls-files', '-u', '--', ...files]).stdout).length > 0;
 
 // La primera de esas rutas que es configuración de un proyecto sin init ni setup en curso, o null.
-// holder: en vez de la configuración misma, la carpeta que la tiene.
+// holder: en vez de la configuración misma, la carpeta que la tiene. El almacén de lo aprobado
+// (lib/configuracion.js storeRoot) cuenta siempre, también con init en curso (2026-12-14).
 function liveConfig(list, dir, holder = false) {
   for (const p of list) {
     const abs = toPath(dir, p);
-    const root = holder ? (holdsConfig(abs) ? (path.basename(abs) === '.claude' ? path.dirname(abs) : abs) : null) : configRoot(abs);
+    const store = !holder && !configRoot(abs) && storeRoot(abs);
+    const root = holder ? (holdsConfig(abs) ? (path.basename(abs) === '.claude' ? path.dirname(abs) : abs) : null) : configRoot(abs) || store;
     const home = root && configHome(root);
-    if (home && !prepAt(home)) return p;
+    if (home && (store || !prepAt(home, abs))) return p;
   }
   return null;
 }
@@ -462,7 +622,6 @@ function liveConfig(list, dir, holder = false) {
 // ajuste.js del propio arnés nombra la configuración para proponer un cambio, y no la escribe: la abre
 // solo con la respuesta de la persona (lib/configuracion.js AJUSTE).
 const samePath = (a, b) => path.resolve(a).replace(/\\/g, '/').toLowerCase() === path.resolve(b).replace(/\\/g, '/').toLowerCase();
-const MANIFEST_JS = path.join(__dirname, '..', 'lib', 'manifest.js');
 const isAjuste = (cmd, dir) => cmd.exe === 'node' && Boolean(cmd.args[0]) && [AJUSTE_JS, MANIFEST_JS].some((f) => samePath(toPath(dir, cmd.args[0]), f));
 
 function judgeConfig(cmd, dir, piece = { text: '' }, line = { readsOnly: false }) {
@@ -471,7 +630,10 @@ function judgeConfig(cmd, dir, piece = { text: '' }, line = { readsOnly: false }
   const g = cmd.exe === 'git' ? splitGit(cmd.args, dir) : null;
   const gitSub = g ? g.sub : '';
   const keeps = gitSub === 'stash' && STASH_KEEPS.has(g.rest.find((a) => !a.startsWith('-')) || '');
-  const reads = g ? GIT_READS.has(gitSub) || keeps : (READERS.has(cmd.exe) && (!LOOPS.has(cmd.exe) || line.readsOnly)) || isAjuste(cmd, dir);
+  const reads = g ? GIT_READS.has(gitSub) || keeps : (reader(cmd.exe, cmd.args) && (!LOOPS.has(cmd.exe) || line.readsOnly)) || isAjuste(cmd, dir);
+  const back = g && !reads ? backToGit(g) : null;
+  const ownBack = back ? back.files.filter(manifestAt) : [];
+  if (back && liveConfig(back.files, g.dir)) return back.sides || (ownBack.length && unmergedAt(g.dir, ownBack)) ? `git ${gitSub}: ${SIDES}` : null;
   // El mensaje de un commit o el cuerpo de un MR que nombra la configuración no la toca.
   const texted = ['git', 'gh', 'glab'].includes(cmd.exe) && !expands(piece.text);
   const hit = reads ? null : liveConfig(namedPaths(cmd.args, texted ? cmd.exe : '', gitSub), dir);
@@ -482,20 +644,69 @@ function judgeConfig(cmd, dir, piece = { text: '' }, line = { readsOnly: false }
 
 // El commit que lleva configuración fuera de init o setup, en un repo del arnés (con manifiesto en el
 // árbol o en HEAD). Mira git, no el proyecto cargado: así vale aunque el manifiesto ya no esté.
-function judgeConfigCommit(dir, rest) {
-  const top = git(dir, ['rev-parse', '--show-toplevel']);
+// Con un merge, un rebase o un cherry-pick en curso en ese checkout pasa: lo del stage vino de git o de
+// ajuste.js resuelve, porque Edit, Write y el shell no escriben la configuración. En 9ad32965 (2026-12)
+// el guard negó el commit que cerraba un merge y la sesión le pidió git a la persona (2026-12-14). Con
+// una condición: cada harness.json que entra tiene que ser JSON y validar; uno con marcas de conflicto
+// se niega y manda a resuelve.
+const MARKS = `el .claude/harness.json que entra no es JSON o no valida (¿marcas de conflicto?): júntalo con node "${AJUSTE_JS}" resuelve, que deja el resultado en el stage, y vuelve a correr esto.`;
+function judgeConfigCommit(dir, rest, what = 'git commit') {
+  const top = git(dir, ['rev-parse', '--show-toplevel', '--absolute-git-dir']);
   if (top.status !== 0) return null;
-  const root = path.resolve(top.stdout.trim());
+  const [rootLine, gitDir] = lines(top.stdout);
+  const root = path.resolve(rootLine);
   const home = configHome(root);
-  if (!home || prepAt(home)) return null;
+  if (!home) return null;
   const list = (extra) => {
     const r = git(root, ['diff', '--name-only', ...extra, '--', ...CONFIG_SPEC]);
     return r.status === 0 ? lines(r.stdout) : [];
   };
   const all = rest.includes('--all') || shortHas(rest, 'a');
-  const files = [...new Set([...list(['--cached']), ...(all ? list([]) : [])])];
+  const loose = all ? list([]) : [];
+  // Lo abierto no cuenta: todo con init o setup en curso, y lo aprobado con un ajuste (prepAt).
+  const staged = [...new Set([...list(['--cached']), ...loose])];
+  const files = staged.length && prepAt(home) ? staged.filter((f) => !prepAt(home, path.join(root, f))) : staged;
   if (!files.length) return null;
-  return `git commit con configuración del proyecto (${files.slice(0, 3).join(', ')}) fuera de /arnes:init o setup: la commitea la persona, que decide si queda.`;
+  // 2026-12-14: el motivo decía «la commitea la persona, que decide si queda», y la sesión se paraba
+  // pidiéndole git. Ahora dice cómo seguir solo: sacar del stage esos archivos, que el guard deja pasar con
+  // cualquier archivo de configuración (backToGit, unstage), y commitear lo demás; lo aprobado del
+  // harness.json lo publica ship (lib/ajustes-git.js publish). Las rutas van en el comando, no aparte.
+  const why = `${what} con configuración: git reset -q -- ${files.slice(0, 3).join(' ')} la saca del stage; commitea lo demás sin -a; lo aprobado viaja solo.`;
+  if (!inProgress(gitDir)) return why;
+  for (const rel of files.filter((f) => manifestAt(path.join(root, f)))) {
+    // Con -a entra el del árbol; si no, el del stage (stage 0: uno en conflicto no lo tiene).
+    let text = null;
+    if (loose.includes(rel)) {
+      try {
+        text = fs.readFileSync(path.join(root, rel), 'utf8');
+      } catch {
+        /* borrado del árbol */
+      }
+    } else {
+      const r = git(root, ['show', `:0:${rel}`]);
+      if (r.status === 0) text = r.stdout;
+      else if (unmergedAt(root, [rel])) return `${what}: ${MARKS}`;
+    }
+    if (text === null) return why;
+    let data;
+    try {
+      data = JSON.parse(text.replace(/^﻿/, ''));
+    } catch {
+      return `${what}: ${MARKS}`;
+    }
+    if (validate(data).length) return `${what}: ${MARKS}`;
+  }
+  return null;
+}
+
+// ¿Hay un merge, un rebase o un cherry-pick en curso? Se mira en la carpeta de git de ese checkout (en un
+// worktree, .git/worktrees/<nombre>/), no en la común: el de otro worktree no cuenta.
+// Un git merge --squash también (2026-12-14): deja en el stage el harness.json que cambió el equipo, sin
+// MERGE_HEAD, solo con SQUASH_MSG. Negarlo mandaba a sacarlo del stage, y ese cambio del equipo se perdía
+// del commit. Con la misma condición que los demás: cada harness.json del stage parsea y valida.
+const IN_PROGRESS = ['MERGE_HEAD', 'SQUASH_MSG', 'CHERRY_PICK_HEAD', 'REBASE_HEAD', 'rebase-merge', 'rebase-apply'];
+function inProgress(gitDir) {
+  return Boolean(gitDir) && IN_PROGRESS.some((f) => fs.existsSync(path.join(gitDir, f)));
 }
 
 // ---------- forbidden del manifiesto ----------

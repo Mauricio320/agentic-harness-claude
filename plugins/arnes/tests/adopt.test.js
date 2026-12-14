@@ -173,21 +173,79 @@ test('complete: muestra campo por campo lo que le falta a un manifiesto existent
   assert.match(r.stdout, /^falta  front\/\.claude\/harness\.json · front · riskPaths: \["src\/auth\/\*\*"\]$/m);
   assert.doesNotMatch(r.stdout, /api · riskPaths/, 'las riskPaths declaradas no se completan');
 
+  // Desde la 0.9.0 (2026-12-14) un manifiesto versionado no se reescribe: lo que falta se guarda fuera
+  // del árbol (lib/ajustes.js), como un ajuste aprobado, y git no ve nada. En 57995e1b, 9ad32965 y
+  // c97beca0 el harness.json modificado terminó con la persona corriendo git.
+  const { read } = require('../scripts/lib/manifest.js');
+  const apiFile = path.join(api, '.claude/harness.json');
+  const apiBefore = fs.readFileSync(apiFile, 'utf8');
+  // 2026-12-14: guardar fuera del árbol es un cambio de reglas que el Stop no ve: solo con init en curso.
+  r = adopt(root, ['complete', '--only', 'forbidden', '--write']);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /^no guardé api\/\.claude\/harness\.json: completar una configuración versionada es un cambio de reglas, y fuera de \/arnes:init se propone con ajuste\.js propone$/m);
+  assert.doesNotMatch(r.stdout, /^agregado/m);
+  assert.deepEqual(require('../scripts/lib/ajustes.js').load(api).ajustes, [], 'nada guardado');
+  assert.equal(h.run('lib/timeline.js', ['start', 'init'], { cwd: root }).status, 0);
   r = adopt(root, ['complete', '--only', 'forbidden', '--write']);
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  const ws = JSON.parse(fs.readFileSync(path.join(api, '.claude/harness.json'), 'utf8')).workspaces[0];
+  assert.equal(fs.readFileSync(apiFile, 'utf8'), apiBefore, 'el archivo versionado no cambia');
+  assert.equal(h.git(api, 'status', '--porcelain'), '');
+  const ws = read(apiFile).data.workspaces[0];
   assert.deepEqual(ws.forbidden.slice(0, 2), ['npm run acl:sync', 'prisma migrate dev']);
   assert.deepEqual(ws.riskPaths, ['src/auth/**']);
   assert.equal(ws.conventions, undefined, '--only limita a ese campo');
 
+  const frontFile = path.join(front, '.claude/harness.json');
+  const frontBefore = fs.readFileSync(frontFile, 'utf8');
   r = adopt(root, ['complete', '--write']);
   assert.equal(r.status, 0, r.stdout + r.stderr);
+  // La composición de la carpeta no está versionada (la carpeta no es un repo): esa sí se escribe.
   const comp = JSON.parse(fs.readFileSync(path.join(root, '.claude/harness.json'), 'utf8'));
   assert.deepEqual(comp.repos[1], { path: 'front', contract: { consumes: ['src/types/**'] } });
-  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(front, '.claude/harness.json'), 'utf8')).workspaces[0].riskPaths, ['src/auth/**']);
+  assert.deepEqual(read(frontFile).data.workspaces[0].riskPaths, ['src/auth/**']);
+  assert.equal(fs.readFileSync(frontFile, 'utf8'), frontBefore);
+  assert.equal(h.git(front, 'status', '--porcelain'), '');
   assert.deepEqual(comp.integration, { branchPrefix: 'feature/' });
   assert.match(adopt(root, ['complete']).stdout, /nada que completar/);
   assert.equal(adopt(root, ['complete', '--only', 'otro']).status, 2);
+});
+
+test('complete --write: un manifiesto que init acaba de crear, todavía sin versionar, se completa en el archivo', () => {
+  const dir = h.tmp('adopt-complete-nuevo');
+  h.repo(dir, { 'package.json': JSON.stringify({ devDependencies: { typescript: '5', jest: '30' } }), 'tsconfig.json': '{}', 'src/auth/sesion.ts': 'x\n' });
+  h.write(dir, '.claude/harness.json', h.repoManifest('api', h.workspace({ name: 'api', conventions: [{ id: 'propia', pattern: 'x', message: 'm' }] })));
+  const r = adopt(dir, ['complete', '--only', 'riskPaths', '--write']);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, '.claude/harness.json'), 'utf8')).workspaces[0].riskPaths, ['src/auth/**']);
+  assert.equal(require('../scripts/lib/ajustes.js').load(dir).ajustes.length, 0, 'nada fuera del árbol');
+});
+
+// Desde la 0.9.0 un ajuste aprobado vive fuera del árbol (lib/ajustes.js): complete mira la
+// configuración efectiva, y lo que un ajuste guardado ya trae no le falta.
+test('complete: lo que un ajuste guardado ya trae no se propone', () => {
+  const ajustes = require('../scripts/lib/ajustes.js');
+  const root = h.tmp('adopt-complete-ajuste');
+  const front = path.join(root, 'front');
+  h.repo(front, {
+    'package.json': JSON.stringify({ devDependencies: { typescript: '5', jest: '30', next: '16', react: '19' } }),
+    'tsconfig.json': '{}',
+    'src/types/taller.ts': 'x\n',
+    'src/auth/sesion.ts': 'x\n',
+    '.claude/harness.json': h.repoManifest('front', h.workspace({ name: 'front', conventions: [{ id: 'propia', pattern: 'x', message: 'm' }] })),
+  });
+  h.write(root, '.claude/harness.json', h.manifestJson({ version: 1, name: 'carpeta', repos: [{ path: 'front' }] }));
+  assert.match(adopt(root, ['complete']).stdout, /front · riskPaths: .*\n.*front · contract:|front · contract: .*\n.*front · riskPaths:/, 'sin ajustes, faltan los dos');
+  const guarda = (dir, change) => {
+    const base = JSON.parse(fs.readFileSync(path.join(dir, '.claude', 'harness.json'), 'utf8'));
+    const despues = JSON.parse(JSON.stringify(base));
+    change(despues);
+    ajustes.record(dir, { detalle: 'aprobado', ops: ajustes.diff(base, despues) }, base);
+  };
+  guarda(front, (d) => void (d.workspaces[0].riskPaths = ['src/auth/**']));
+  guarda(root, (d) => void (d.repos[0].contract = { consumes: ['src/types/**'] }));
+  const r = adopt(root, ['complete']);
+  assert.doesNotMatch(r.stdout, /front · riskPaths/);
+  assert.doesNotMatch(r.stdout, /front · contract/);
 });
 
 test('folder-settings: el settings.json del repo de carpeta fija el marketplace a un ref y habilita los tres plugins, sin tocar lo demás', () => {

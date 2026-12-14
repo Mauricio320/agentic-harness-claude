@@ -30,7 +30,7 @@ const { loadProject, resolveWorkspace, harnessDir } = require('../lib/manifest.j
 const { matchAny } = require('../lib/glob.js');
 const { read, planState, retouchable, append } = require('../lib/timeline.js');
 const { projectFor } = require('../worktree-ledger.js');
-const { configRoot, configHome, prepAt, missingManifest, AJUSTE } = require('../lib/configuracion.js');
+const { configRoot, storeRoot, configHome, prepAt, missingManifest, AJUSTE } = require('../lib/configuracion.js');
 const { planOwner, claudePid } = require('../lib/sesiones.js');
 
 // El reviewer escribe solo su reporte: cualquier Edit o Write suyo fuera de .tmp/harness/review del
@@ -49,10 +49,13 @@ const file = (p) => p.split(path.sep).join('/');
 // La configuración solo cambia con init, setup o un ajuste aprobado en curso, en la timeline del
 // proyecto al que pertenece (la de la carpeta, si el repo está en una). El motivo dice cómo proponer el
 // cambio para que la persona lo apruebe en el chat (ajuste.js).
+// El almacén de lo aprobado (lib/configuracion.js storeRoot) no se escribe a mano ni con init en curso:
+// lo escriben ajuste.js y adopt.js (2026-12-14).
 function configGuard(abs) {
-  const root = configRoot(abs);
+  const store = !configRoot(abs) && storeRoot(abs);
+  const root = configRoot(abs) || store;
   const home = root && configHome(root);
-  if (!home || prepAt(home)) return null;
+  if (!home || (!store && prepAt(home, abs))) return null;
   return deny(
     `arnes guard: ${file(abs)} es configuración del proyecto (las reglas del arnés, o los permisos, hooks o reglas de Claude Code): ` +
       `no la escribas sin que la persona lo apruebe, tampoco con un plan aprobado. ${AJUSTE}`,
@@ -60,12 +63,16 @@ function configGuard(abs) {
 }
 
 // Sin el manifiesto en el árbol, el arnés está apagado en ese repo: no se escribe ahí, salvo en .tmp/.
+// Desde el 2026-12-14 lo devuelve el modelo con git restore, que el guard deja pasar (lo aprobado vive
+// fuera del árbol): pedírselo a la persona la dejaba corriendo git (57995e1b, c97beca0). Un worktree
+// enlazado de un repo que no versiona su manifiesto no llega aquí: HEAD no lo trae (missingManifest), y
+// se lee el del checkout principal (lib/manifest.js sourceOf).
 function goneGuard(abs) {
   const root = missingManifest(path.dirname(abs));
   if (!root || /^\.tmp\//.test(file(path.relative(root, abs)))) return null;
   return deny(
     `arnes guard: falta la configuración del arnés en ${file(root)}: está en el último commit y no en el árbol, así que el arnés está apagado ahí. ` +
-      `No escribas en ese repo; pídele a la persona que la recupere (git restore .claude/harness.json) o que commitee el borrado si quiere quitar el arnés.`,
+      `Devuélvela con git -C "${file(root)}" restore .claude/harness.json y sigue; no escribas en ese repo antes, salvo que la persona diga que la quitó a propósito.`,
   );
 }
 

@@ -181,7 +181,7 @@ function numbered(text) {
 
 // El diff contra HEAD o, en una ronda acotada, el del cambio: del árbol revisado al actual.
 // La configuración del arnés y de Claude Code (lo que va bajo .claude/) no es parte de la revisión: es
-// del arnés, que la lleva al worktree y la ajusta con la aprobación de la persona. El reviewer la
+// del arnés, que la ajusta con la aprobación de la persona (lib/ajustes.js). El reviewer la
 // marcaba como cambio fuera del plan (sesiones del 2026-11-25), y el protocolo dice que no se comenta.
 const NOT_REVIEWED = ['.', ':(exclude,glob)**/.claude/**'];
 const notReviewed = (f) => /(^|\/)\.claude\//.test(f);

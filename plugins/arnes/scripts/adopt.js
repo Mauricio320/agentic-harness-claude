@@ -47,7 +47,11 @@
 //                           lintGlobs si el workspace tiene lint sin acotar (el alcance de lint
 //                           del repo, lib/lint.js) y, en la composición, el contract de cada repo que no lo declara,
 //                           con los globs de su stack que sí tienen archivos. --write agrega solo eso,
-//                           sin tocar lo que ya está; --only limita a esos campos
+//                           sin tocar lo que ya está: a un manifiesto ya versionado se lo guarda fuera
+//                           del árbol, como un ajuste aprobado (lib/ajustes.js), y el archivo no cambia,
+//                           solo con /arnes:init o setup en curso (si no, no guarda nada y sale con 1);
+//                           uno sin versionar (el que init acaba de crear) se completa en el archivo.
+//                           --only limita a esos campos
 //   baseref [--remove]      los .claude/settings.json versionados del proyecto y de cada repo que fijan
 //                           worktree.baseRef en "head": un worktree nativo tiene que nacer de
 //                           origin/<rama por defecto>, no del HEAD de quien lo abre. --remove lo quita
@@ -74,7 +78,8 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { parseArgs } = require('util');
-const { requireProject, selectWorkspaces, posix, validate } = require('./lib/manifest.js');
+const { requireProject, selectWorkspaces, posix, validate, read: readManifest, MANIFEST } = require('./lib/manifest.js');
+const ajustes = require('./lib/ajustes.js');
 const { matchAny } = require('./lib/glob.js');
 const { git, help, die } = require('./lib/exec.js');
 const { touched } = require('./touched-files.js');
@@ -83,6 +88,7 @@ const { missingFromForbidden } = require('./lib/database.js');
 const tb = require('./test-baseline.js');
 const { ownScript, MAX_CLAUDE_MD } = require('./adoption-check.js');
 const adopcion = require('./lib/adopcion.js');
+const { read: readTimeline, prepOpen } = require('./lib/timeline.js');
 
 const FIELDS = ['conventions', 'riskPaths', 'forbidden', 'afterBuild', 'contract', 'lintGlobs'];
 const MARKETPLACE = 'agentic-harness';
@@ -124,6 +130,9 @@ function repairJson(file, line) {
   }
   return null;
 }
+
+// La raíz del repo o de la carpeta de un manifiesto <raíz>/.claude/harness.json.
+const manifestRoot = (file) => path.dirname(path.dirname(file));
 
 const writeJson = (file, data) => {
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -306,7 +315,9 @@ function claudeMd(project, write) {
   return 0;
 }
 
-// → [{ file, where, field, value, apply(data) }]: lo que falta, sin lo que el manifiesto ya trae.
+// → [{ file, where, field, value, apply(data) }]: lo que falta, sin lo que el manifiesto ya trae. Lo
+// que trae es la configuración efectiva, con los ajustes guardados (lib/ajustes.js, 2026-12-14): lo
+// que un ajuste aprobado ya agregó no falta.
 function gaps(project) {
   const out = [];
   for (const ws of project.workspaces.filter((w) => w.adoptable && w.path === '.')) {
@@ -317,7 +328,7 @@ function gaps(project) {
     if (!ws.conventions && want.conventions) {
       out.push({ file: ws.manifest, where: ws.name, field: 'conventions', value: want.conventions, apply: (data) => void (at(data).conventions = want.conventions) });
     }
-    if (!at(readJson(ws.manifest)).riskPaths && want.riskPaths) {
+    if (!at(readManifest(ws.manifest).data).riskPaths && want.riskPaths) {
       out.push({ file: ws.manifest, where: ws.name, field: 'riskPaths', value: want.riskPaths, apply: (data) => void (at(data).riskPaths = want.riskPaths) });
     }
     if (ws.commands.lint && !ws.lintGlobs && want.lintGlobs) {
@@ -330,7 +341,7 @@ function gaps(project) {
     if (miss.length) out.push({ file: ws.manifest, where: ws.name, field: 'forbidden', value: miss, apply: (data) => void (at(data).forbidden = [...(at(data).forbidden || []), ...miss]) });
   }
   if (project.kind !== 'folder') return out;
-  const comp = readJson(project.file);
+  const comp = readManifest(project.file).data;
   for (const entry of comp.repos) {
     const repoDir = path.resolve(project.root, entry.path);
     const wss = project.workspaces.filter((w) => w.adoptable && path.relative(w.repo, repoDir) === '');
@@ -350,16 +361,46 @@ function complete(project, only, write) {
     console.log(`los manifiestos ya traen ${only ? only.join(', ') : FIELDS.join(', ')}: nada que completar`);
     return 0;
   }
-  for (const g of list) console.log(`${write ? 'agregado' : 'falta'}  ${posix(path.relative(project.root, g.file))} · ${g.where} · ${g.field}: ${shown(g)}`);
-  if (!write) return 1;
-  for (const file of [...new Set(list.map((g) => g.file))]) {
-    const data = readJson(file);
-    for (const g of list.filter((x) => x.file === file)) g.apply(data);
-    const errs = validate(data);
-    if (errs.length) die(`adopt: ${file} no valida después de completarlo; no se escribió:\n  ${errs.join('\n  ')}`, 1);
-    writeJson(file, data);
+  const line = (g, what) => console.log(`${what}  ${posix(path.relative(project.root, g.file))} · ${g.where} · ${g.field}: ${shown(g)}`);
+  if (!write) {
+    for (const g of list) line(g, 'falta');
+    return 1;
   }
-  return 0;
+  // Guardar en el almacén cambia las reglas sin dejar nada en el árbol que el Stop vea (2026-12-14): solo
+  // con /arnes:init o setup en curso, que los abre la persona, como ajuste.js guarda. Antes este script
+  // reescribía el archivo, y el Stop avisaba del cambio de reglas fuera de init.
+  const abierto = ['init', 'setup'].includes(prepOpen(readTimeline(project.root)));
+  let left = 0;
+  for (const file of [...new Set(list.map((g) => g.file))]) {
+    const mine = list.filter((x) => x.file === file);
+    // Un manifiesto ya versionado no se reescribe (2026-12-14): lo que falta se guarda fuera del árbol,
+    // como un ajuste aprobado (lib/ajustes.js), sobre la configuración efectiva. Reescribirlo dejaba
+    // «M .claude/harness.json» y la persona terminaba corriendo git (57995e1b, 9ad32965, c97beca0). Uno
+    // que init acaba de crear, sin versionar todavía, se completa en el archivo, que es el que se commitea.
+    // Uno que este worktree no tiene y se lee del checkout principal (manifest.js sourceOf: el repo no lo
+    // versiona) también se guarda fuera del árbol: aquí no hay archivo que completar, y desde la 0.9.0 ya
+    // no llega una copia (2026-12-14).
+    const m = readManifest(file);
+    const tracked = git(manifestRoot(file), ['ls-files', '--error-unmatch', '--', posix(MANIFEST)]).status === 0 || (m.source && m.source !== file);
+    if (tracked && !abierto) {
+      for (const g of mine) line(g, 'falta');
+      console.log(`no guardé ${posix(path.relative(project.root, file)) || posix(MANIFEST)}: completar una configuración versionada es un cambio de reglas, y fuera de /arnes:init se propone con ajuste.js propone`);
+      left = 1;
+      continue;
+    }
+    const data = tracked ? JSON.parse(JSON.stringify(m.data)) : readJson(file);
+    for (const g of mine) g.apply(data);
+    const errs = validate(data);
+    if (errs.length) die(`adopt: ${file} no valida después de completarlo; no se ${tracked ? 'guardó' : 'escribió'}:\n  ${errs.join('\n  ')}`, 1);
+    for (const g of mine) line(g, 'agregado');
+    if (!tracked) {
+      writeJson(file, data);
+      continue;
+    }
+    ajustes.record(manifestRoot(file), { detalle: `init completó ${mine.map((g) => `${g.where} · ${g.field}`).join(', ')}`, ops: ajustes.diff(m.data, data) }, m.branch);
+    console.log(`guardado fuera del árbol: ${posix(path.relative(project.root, file)) || posix(MANIFEST)} no cambia, y lo completado vale desde ya aquí y en los worktrees de ese repo`);
+  }
+  return left;
 }
 
 // Los settings versionados que fijan worktree.baseRef en "head" (docs/PLAN.md §7). → [archivo]

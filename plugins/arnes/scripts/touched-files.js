@@ -18,9 +18,10 @@
 const fs = require('fs');
 const path = require('path');
 const { parseArgs } = require('util');
-const { requireProject, selectWorkspaces, harnessDir, posix } = require('./lib/manifest.js');
+const { requireProject, selectWorkspaces, harnessDir, posix, MANIFEST } = require('./lib/manifest.js');
 const { git, lines, firstLine, help, die } = require('./lib/exec.js');
-const { OWN } = require('./lib/config-propia.js');
+
+const OWN = posix(MANIFEST);
 const { refExists, mergeTargets, targetBranch } = require('./lib/branches.js');
 
 // Lo que nunca es código del issue aunque el repo no lo ignore: el grafo de graphify, el estado del
@@ -41,8 +42,11 @@ const GENERATED = /(^|\/)(dist|coverage|\.astro|\.next|\.nuxt|\.svelte-kit|\.tur
 // Con el proyecto, se excluye su .tmp/harness/: en un proyecto de un solo repo cae dentro del
 // workspace y, si no está ignorado, la propia bandera contaría como archivo tocado. Y siempre lo de
 // NEVER, y entre los sin trackear, lo de GENERATED. El manifiesto del propio arnés tampoco es trabajo
-// del issue (lib/config-propia.js): contarlo hacía verificar y nombrar en cada entrega un repo que solo
-// tenía su configuración sin commitear, y la bandera lleva su huella aparte.
+// del issue: es configuración, no código; la bandera lleva su huella aparte (gate-flag.js rulesOf), y
+// ship lo trata como configuración. Contarlo hacía verificar y nombrar en cada entrega un repo que solo
+// tenía su configuración sin commitear. Desde la 0.9.0 (2026-12-14) el arnés ya no lo modifica (lo
+// aprobado vive fuera del árbol, lib/ajustes.js): uno cambiado es de la persona o de git, y sigue sin
+// ser del issue, pero sí cuenta como trabajo sin commitear al salir de un worktree o al limpiar.
 function touched(ws, base = 'HEAD', project = null) {
   const diff = git(ws.dir, ['diff', '--name-only', '--diff-filter=d', '--relative', base, '--']);
   if (diff.status !== 0) return { error: `git diff falló en ${ws.name}: ${firstLine(diff.stderr)}` };

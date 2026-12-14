@@ -183,3 +183,241 @@ test('expand: cita las rutas, parte la lista larga y no corre nada con lista vac
   assert.equal(cmds.join(' ').match(/\.spec\.ts"/g).length, many.length, 'ningún spec se pierde al partir');
   assert.throws(() => expand('x {files}', { files: ['a"b'] }), /comillas/);
 });
+
+// ---------- la configuración efectiva: el archivo de la rama más los ajustes guardados ----------
+
+const ajustes = require('../scripts/lib/ajustes.js');
+
+// Guarda en el almacén del repo de root el cambio de antes a después del manifiesto de esa raíz.
+function ajuste(root, detalle, change, opts = {}) {
+  const file = path.join(root, '.claude', 'harness.json');
+  const antes = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const despues = JSON.parse(JSON.stringify(antes));
+  change(despues);
+  ajustes.record(root, { detalle, ops: ajustes.diff(antes, despues), ...opts }, antes);
+}
+
+test('loadProject devuelve la efectiva: los ajustes guardados encima del archivo, también desde un worktree, y el archivo no cambia', () => {
+  const dir = h.tmp('efectiva');
+  h.repo(dir, { '.claude/harness.json': h.repoManifest('api', h.workspace({ riskPaths: ['src/auth/**'] })), 'src/a.ts': 'a\n' });
+  const before = fs.readFileSync(path.join(dir, '.claude', 'harness.json'), 'utf8');
+  ajuste(dir, 'api · defaultBranch: develop', (d) => void (d.workspaces[0].defaultBranch = 'develop'));
+  ajuste(dir, 'api · riskPaths: nómina', (d) => d.workspaces[0].riskPaths.push('src/nomina/**'), { local: true });
+  const p = m.loadProject(dir);
+  assert.deepEqual(p.errors, []);
+  assert.equal(p.workspaces[0].defaultBranch, 'develop');
+  assert.deepEqual(p.workspaces[0].riskPaths, ['src/auth/**', 'src/nomina/**']);
+  assert.deepEqual(p.ajustes.map((a) => [a.detalle, a.local, a.file]), [
+    ['api · defaultBranch: develop', false, path.join(dir, '.claude', 'harness.json')],
+    ['api · riskPaths: nómina', true, path.join(dir, '.claude', 'harness.json')],
+  ]);
+  assert.deepEqual(p.skipped, []);
+  assert.equal(fs.readFileSync(path.join(dir, '.claude', 'harness.json'), 'utf8'), before, 'el archivo de la rama no se toca');
+  assert.equal(h.git(dir, 'status', '--porcelain'), '', 'git no ve nada');
+  // Un worktree del mismo repo ve los mismos ajustes, sobre el archivo de su rama.
+  const wt = h.nativeWorktree(dir, 'uno');
+  const pw = m.loadProject(wt);
+  assert.equal(pw.workspaces[0].defaultBranch, 'develop');
+  assert.equal(pw.ajustes.length, 2);
+  // read da también el archivo de la rama, sin ajustes, para quien tenga que comparar.
+  const r = m.read(path.join(dir, '.claude', 'harness.json'));
+  assert.equal(r.branch.workspaces[0].defaultBranch, undefined);
+  assert.equal(r.data.workspaces[0].defaultBranch, 'develop');
+  assert.equal(r.fromHead, null);
+});
+
+// Un repo que no versiona su manifiesto: el worktree nace sin él. Hasta la 0.8.11 el arnés le copiaba el
+// del checkout principal (lib/config-propia.js carry); desde la 0.9.0 (2026-12-14) se lee el del
+// principal, y el proyecto sigue siendo el del worktree: su raíz, sus workspaces, su timeline.
+test('un worktree enlazado sin manifiesto lee el de su checkout principal, y el proyecto es el del worktree', () => {
+  const dir = h.tmp('sin-versionar');
+  h.repo(dir, { '.gitignore': '.tmp/\n.claude/worktrees/\n', 'src/a.ts': 'a\n' });
+  h.write(dir, '.claude/harness.json', h.repoManifest('api', h.workspace({ defaultBranch: 'main' })));
+  ajuste(dir, 'rama develop', (d) => void (d.workspaces[0].defaultBranch = 'develop'));
+  const wt = h.nativeWorktree(dir, 'uno');
+  assert.ok(!fs.existsSync(path.join(wt, '.claude', 'harness.json')), 'el worktree nace sin él');
+  for (const from of [wt, path.join(wt, 'src')]) {
+    const p = m.loadProject(from);
+    assert.deepEqual(p.errors, []);
+    assert.equal(p.kind, 'repo');
+    assert.equal(p.root, wt, 'la raíz es la del worktree, no la del principal');
+    assert.equal(p.file, path.join(wt, '.claude', 'harness.json'));
+    assert.deepEqual(p.workspaces.map((w) => [w.name, w.dir, w.repo, w.adoptable]), [['api', wt, wt, true]]);
+    assert.equal(p.workspaces[0].defaultBranch, 'develop', 'con los ajustes del almacén del repo');
+    assert.equal(m.harnessDir(p), path.join(wt, '.tmp', 'harness'));
+  }
+  const r = m.read(path.join(wt, '.claude', 'harness.json'));
+  assert.equal(r.source, path.join(dir, '.claude', 'harness.json'), 'lo que se leyó es el del principal');
+  assert.equal(r.data.name, 'api');
+  assert.equal(h.git(wt, 'status', '--porcelain'), '', 'nada copiado: git no ve nada');
+  // Uno que el worktree sí tiene manda sobre el del principal.
+  h.write(wt, '.claude/harness.json', h.repoManifest('propio'));
+  assert.equal(m.loadProject(wt).name, 'propio');
+});
+
+test('en el worktree de una carpeta, la composición y el repo que no versionan su manifiesto se leen de sus checkouts principales', () => {
+  const root = h.tmp('carpeta-sin-versionar');
+  h.repo(path.join(root, 'api'), { '.gitignore': '.tmp/\n', 'src/a.ts': 'a\n' });
+  h.write(root, 'api/.claude/harness.json', h.repoManifest('api', h.workspace({ name: 'api' })));
+  h.repo(path.join(root, 'client'), { '.claude/harness.json': h.repoManifest('client', h.workspace({ name: 'client' })) });
+  h.repo(root, { '.gitignore': '/api/\n/client/\n/.tmp/\n/.claude/worktrees/\n' });
+  h.write(root, '.claude/harness.json', h.manifestJson({ version: 1, name: 'carpeta', repos: [{ path: 'api' }, { path: 'client' }] }));
+  const wt = h.nativeWorktree(root, 'f');
+  // El repo traído adentro, como lo deja worktree-carpeta.js materialize.
+  h.git(path.join(root, 'api'), 'worktree', 'add', '-q', '-b', 'feature/f', path.join(wt, 'api'));
+  for (const from of [wt, path.join(wt, 'api'), path.join(wt, 'api', 'src')]) {
+    const p = m.loadProject(from);
+    assert.deepEqual(p.errors, []);
+    assert.equal(p.kind, 'folder', from);
+    assert.equal(p.root, wt);
+    assert.equal(p.file, path.join(wt, '.claude', 'harness.json'));
+    assert.deepEqual(p.workspaces.map((w) => [w.name, w.repo, w.adoptable]), [
+      ['api', path.join(wt, 'api'), true],
+      ['client', path.join(wt, 'client'), false],
+    ]);
+    assert.equal(p.workspaces[0].manifest, path.join(wt, 'api', '.claude', 'harness.json'));
+  }
+  assert.equal(h.git(path.join(wt, 'api'), 'status', '--porcelain'), '');
+});
+
+test('en una carpeta, cada repo compone con los ajustes de su propio almacén', () => {
+  const root = folder();
+  ajuste(path.join(root, 'client'), 'client · stack', (d) => void (d.workspaces[0].stack = 'angular'));
+  const p = m.loadProject(root);
+  assert.deepEqual(p.errors, []);
+  assert.equal(p.workspaces.find((w) => w.name === 'client').stack, 'angular');
+  assert.equal(p.workspaces.find((w) => w.name === 'api').stack, undefined);
+  assert.deepEqual(p.ajustes.map((a) => a.file), [path.join(root, 'client', '.claude', 'harness.json')]);
+});
+
+// 9ad32965 (renova365): un merge dejó el harness.json con marcas de conflicto, el proyecto quedó
+// invalid y prompt-context anunció «ninguna etapa corre hasta arreglarla».
+test('un manifiesto con marcas de conflicto se lee de HEAD: el proyecto no queda invalid y se dice', () => {
+  const dir = h.tmp('conflicto');
+  h.repo(dir, { '.claude/harness.json': h.repoManifest('api', h.workspace({ defaultBranch: 'main' })), 'src/a.ts': 'a\n' });
+  ajuste(dir, 'rama develop', (d) => void (d.workspaces[0].defaultBranch = 'develop'));
+  const file = path.join(dir, '.claude', 'harness.json');
+  fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('"defaultBranch": "main"', '<<<<<<< HEAD\n"defaultBranch": "main"\n=======\n"defaultBranch": "qa"\n>>>>>>> develop'));
+  const p = m.loadProject(dir);
+  assert.equal(p.kind, 'repo');
+  assert.deepEqual(p.errors, []);
+  assert.equal(p.workspaces[0].defaultBranch, 'develop', 'los ajustes van encima de la versión de HEAD');
+  assert.equal(p.fromHead.length, 1);
+  assert.match(p.fromHead[0], /harness\.json: JSON ilegible/);
+  assert.match(h.run('lib/manifest.js', ['show'], { cwd: dir }).stdout, /^versión de HEAD: .*JSON ilegible/m);
+  // Sin un HEAD que lo traiga, el error de siempre.
+  const suelto = h.tmp('conflicto-suelto');
+  h.write(suelto, '.claude/harness.json', '<<<<<<< HEAD\n{}\n');
+  const ps = m.loadProject(suelto);
+  assert.equal(ps.kind, 'invalid');
+  assert.match(ps.errors[0], /JSON ilegible/);
+});
+
+// 2026-12-14: un archivo que parsea pero no valida (una edición a mano, un merge que dejó algo raro)
+// apagaba el arnés igual que uno ilegible, aunque HEAD trajera uno válido.
+test('un manifiesto que parsea pero no valida se lee de HEAD si HEAD valida; si tampoco, o sin HEAD, queda como estaba', () => {
+  const dir = h.tmp('no-valida');
+  h.repo(dir, { '.claude/harness.json': h.repoManifest('api', h.workspace({ defaultBranch: 'main' })), 'src/a.ts': 'a\n' });
+  ajuste(dir, 'rama develop', (d) => void (d.workspaces[0].defaultBranch = 'develop'));
+  const file = path.join(dir, '.claude', 'harness.json');
+  const roto = JSON.parse(fs.readFileSync(file, 'utf8'));
+  roto.workspaces[0].riskPaths = 'src/auth/**';
+  fs.writeFileSync(file, h.manifestJson(roto));
+  const p = m.loadProject(dir);
+  assert.equal(p.kind, 'repo');
+  assert.deepEqual(p.errors, []);
+  assert.equal(p.workspaces[0].defaultBranch, 'develop', 'los ajustes van encima de la versión de HEAD');
+  assert.equal(p.fromHead.length, 1);
+  assert.match(p.fromHead[0], /harness\.json: no valida \(workspaces\[0\]\.riskPaths: debe ser array\); se usa la versión de HEAD$/);
+  // HEAD tampoco valida: el archivo del árbol con sus errores, para que un ajuste pueda arreglarlo.
+  h.commitAll(dir, 'roto');
+  const otro = JSON.parse(fs.readFileSync(file, 'utf8'));
+  otro.workspaces[0].forbidden = 'npm run lint';
+  fs.writeFileSync(file, h.manifestJson(otro));
+  const q = m.loadProject(dir);
+  assert.equal(q.kind, 'invalid');
+  assert.deepEqual(q.fromHead, []);
+  assert.ok(q.errors.some((e) => /forbidden/.test(e)), q.errors.join('\n'));
+  // Sin versionar (el que init acaba de crear): como estaba.
+  const suelto = h.tmp('no-valida-suelto');
+  h.repo(suelto, { 'src/a.ts': 'a\n' });
+  h.write(suelto, '.claude/harness.json', h.manifestJson(roto));
+  const s = m.loadProject(suelto);
+  assert.equal(s.kind, 'invalid');
+  assert.match(s.errors[0], /riskPaths: debe ser array/);
+});
+
+test('el camino normal de read no lanza git: con el manifiesto válido, sin ajustes ni con ajustes', () => {
+  const dir = h.tmp('sin-git');
+  h.repo(dir, { '.claude/harness.json': h.repoManifest('api'), 'src/a.ts': 'a\n' });
+  const exec = require('../scripts/lib/exec.js');
+  const original = exec.git;
+  let calls = 0;
+  exec.git = (...args) => {
+    calls++;
+    return original(...args);
+  };
+  try {
+    m.loadProject(dir);
+    ajuste(dir, 'rama develop', (d) => void (d.workspaces[0].defaultBranch = 'develop'));
+    calls = 0;
+    assert.equal(m.loadProject(dir).workspaces[0].defaultBranch, 'develop');
+    assert.equal(calls, 0);
+  } finally {
+    exec.git = original;
+  }
+});
+
+test('un ajuste que rompe el schema se salta entero y se informa; los demás se aplican', () => {
+  const dir = h.tmp('ajuste-malo');
+  h.repo(dir, { '.claude/harness.json': h.repoManifest('api'), 'src/a.ts': 'a\n' });
+  ajuste(dir, 'rama develop', (d) => void (d.workspaces[0].defaultBranch = 'develop'));
+  ajuste(dir, 'sin comandos', (d) => {
+    d.workspaces[0].stack = 'x';
+    delete d.workspaces[0].commands;
+  });
+  const p = m.loadProject(dir);
+  assert.deepEqual(p.errors, []);
+  assert.equal(p.workspaces[0].defaultBranch, 'develop');
+  assert.equal(p.workspaces[0].stack, undefined, 'del ajuste malo no entra nada');
+  assert.deepEqual(p.ajustes.map((a) => a.detalle), ['rama develop']);
+  assert.equal(p.skipped.length, 1);
+  assert.match(p.skipped[0], /sin comandos: se salta, con él la configuración no valida \(workspaces\[0\]: falta "commands"\)/);
+  const show = h.run('lib/manifest.js', ['show'], { cwd: dir });
+  assert.match(show.stdout, /^se saltó: .*sin comandos/m);
+});
+
+test('manifest.js show: la efectiva y, aparte, los ajustes que la componen; show <archivo> imprime el manifiesto efectivo', () => {
+  const dir = h.tmp('show-ajustes');
+  h.repo(dir, { '.claude/harness.json': h.repoManifest('api', h.workspace({ stack: 'nest' })), 'src/a.ts': 'a\n' });
+  ajuste(dir, 'api · stack: nest → nestjs', (d) => void (d.workspaces[0].stack = 'nestjs'), { fecha: '2026-12-14T10:00:00.000Z' });
+  ajuste(dir, 'puerto local', (d) => void (d.workspaces[0].riskPaths = ['src/x/**']), { fecha: '2026-12-14T11:00:00.000Z', local: true });
+  const r = h.run('lib/manifest.js', ['show'], { cwd: dir });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /^ {2}api +\. +nestjs$/m, 'la efectiva');
+  assert.match(r.stdout, /^ajustes guardados en esta máquina, encima del archivo de la rama \(2\):$/m);
+  assert.match(r.stdout, /^ {2}\.claude\/harness\.json · 2026-12-14 · api · stack: nest → nestjs$/m);
+  assert.match(r.stdout, /^ {2}\.claude\/harness\.json · 2026-12-14 · puerto local · solo esta máquina$/m);
+  const one = h.run('lib/manifest.js', ['show', path.join(dir, '.claude', 'harness.json')], { cwd: dir });
+  assert.equal(one.status, 0, one.stderr);
+  // stdout es solo el JSON, para pasarlo por un pipe a un parser; las líneas de los ajustes van a stderr.
+  const json = JSON.parse(one.stdout);
+  assert.equal(json.workspaces[0].stack, 'nestjs');
+  assert.deepEqual(json.workspaces[0].riskPaths, ['src/x/**']);
+  assert.match(one.stderr, /^ajustes guardados en esta máquina, encima del archivo de la rama \(2\):$/m);
+  assert.doesNotMatch(one.stdout, /ajustes guardados/);
+  // También la línea de la versión de HEAD, con el archivo en conflicto.
+  const file = path.join(dir, '.claude', 'harness.json');
+  fs.writeFileSync(file, `<<<<<<< HEAD\n${fs.readFileSync(file, 'utf8')}`);
+  const conflict = h.run('lib/manifest.js', ['show', file], { cwd: dir });
+  assert.equal(conflict.status, 0, conflict.stderr);
+  assert.equal(JSON.parse(conflict.stdout).workspaces[0].stack, 'nestjs');
+  assert.match(conflict.stderr, /^versión de HEAD: .*JSON ilegible/m);
+  h.git(dir, 'checkout', '--', '.claude/harness.json');
+  const js = JSON.parse(h.run('lib/manifest.js', ['show', '--json'], { cwd: dir }).stdout);
+  assert.deepEqual(js.ajustes.map((a) => [a.detalle, a.local]), [['api · stack: nest → nestjs', false], ['puerto local', true]]);
+  // Sin ajustes, show no suma nada.
+  const limpio = h.tmp('show-limpio');
+  h.repo(limpio, { '.claude/harness.json': h.repoManifest('api') });
+  assert.doesNotMatch(h.run('lib/manifest.js', ['show'], { cwd: limpio }).stdout, /ajustes|se saltó|HEAD/);
+});

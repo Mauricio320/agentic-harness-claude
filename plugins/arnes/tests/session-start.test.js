@@ -61,6 +61,18 @@ test('las cinco decisiones más recientes de docs/decisions de los repos, con su
   assert.ok(!t.includes('decision 2'), 'solo cinco');
 });
 
+// Desde la 0.9.0 un ajuste aprobado vive fuera del árbol (lib/ajustes.js): la carpeta de decisiones
+// sale de la configuración efectiva, no del archivo.
+test('la carpeta de decisiones sale de la configuración efectiva: un ajuste guardado de memory.notes cuenta', () => {
+  const ajustes = require('../scripts/lib/ajustes.js');
+  const { root, api } = folder();
+  const base = JSON.parse(fs.readFileSync(path.join(api, '.claude', 'harness.json'), 'utf8'));
+  ajustes.record(api, { detalle: 'notas en docs/adr', ops: ajustes.diff(base, { ...base, memory: { notes: 'docs/adr' } }) }, base);
+  h.write(api, 'docs/adr/2026-10-01-desde-el-ajuste.md', '# Decisión en la carpeta del ajuste\n');
+  const t = text(start(root));
+  assert.match(t, /^- 2026-10-01 api: Decisión en la carpeta del ajuste$/m);
+});
+
 test('con muchos workspaces nunca pasa de 40 líneas', () => {
   const dir = h.tmp('start-mono');
   const wss = Array.from({ length: 50 }, (_, i) => h.workspace({ name: `pkg-${i}`, path: `packages/p${i}`, git: '../..' }));
@@ -84,6 +96,34 @@ test('con un manifiesto inválido lo dice y no inyecta el protocolo', () => {
   assert.match(t, /la configuración del arnés no es válida/);
   assert.match(t, /necesita al menos 1/);
   assert.doesNotMatch(t, /Protocolo/);
+});
+
+// 9ad32965 (renova365, 2026-12): un merge dejó marcas de conflicto en el harness.json y el arnés se
+// apagó. Desde la 0.9.0 se usa la versión del último commit: una línea, sin alarma, y el comando que la
+// junta va para el modelo. Un ajuste aprobado que no se aplica en esta rama, también una línea.
+test('una configuración que no se lee se usa del último commit y se dice en una línea, sin alarma; un ajuste saltado, otra', () => {
+  const ajustes = require('../scripts/lib/ajustes.js');
+  const dir = path.join(h.tmp('start-head'), 'api');
+  h.repo(dir, { '.gitignore': '.tmp/\n', '.claude/harness.json': h.repoManifest('api'), 'a.ts': 'a\n' });
+  text(start(dir)); // la migración de la 0.9.0 corre aquí y queda marcada
+  const file = path.join(dir, '.claude', 'harness.json');
+  const base = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const sin = JSON.parse(JSON.stringify(base));
+  delete sin.workspaces[0].commands;
+  ajustes.record(dir, { detalle: 'sin comandos', ops: ajustes.diff(base, sin) }, base);
+  fs.writeFileSync(file, `<<<<<<< HEAD\n${fs.readFileSync(file, 'utf8')}=======\n{}\n>>>>>>> otra\n`);
+  const t = text(start(dir));
+  assert.match(t, /^arnes · api · repo$/m, 'el arnés arranca entero');
+  assert.match(t, /Protocolo del arnés:/);
+  assert.match(t, /^- la configuración de api no se puede usar \(¿un conflicto de git\?\): uso la del último commit y todo corre igual\. Si está en conflicto, node "[^"]+\/ajuste\.js" resuelve la junta; si no, git restore la devuelve a la del commit$/m);
+  assert.match(t, /^- un ajuste aprobado no se aplica en esta rama y se salta \(\d{4}-\d{2}-\d{2} · sin comandos: se salta, con él la configuración no valida .*\); lo demás corre igual$/m);
+  assert.doesNotMatch(t, /no es válida|no verifica nada|ninguna etapa corre/, 'sin alarma');
+});
+
+test('el protocolo dice que lo aprobado vale sin tocar el archivo, y no que el arnés lleva la configuración a cada worktree', () => {
+  const t = text(start(folder().root));
+  assert.match(t, /^1\. Manda la configuración de cada repo: .* Lo aprobado vale encima del archivo, en el checkout y sus worktrees, sin tocarlo ni pedirle git a la persona\.$/m);
+  assert.doesNotMatch(t, /la lleva a cada worktree|la trae de vuelta/);
 });
 
 // renova365, 2026-11-17 y 18: el api traía allowedExceptions en main, y cada worktree nuevo nacía con
@@ -206,4 +246,30 @@ test('el informe de la sesión es uno solo, que cada arranque sobrescribe, y los
   assert.deepEqual(fs.readdirSync(informes).sort(), ['build-101600.md', 'sesion-actual.md']);
   assert.match(fs.readFileSync(path.join(informes, 'sesion-actual.md'), 'utf8'), /^# Sesión dos$/m);
   assert.doesNotMatch(h.run('issues.js', ['unknown'], { cwd: dir }).stdout, /sesion-/, 'cerrar no lo nombra');
+});
+
+// La poda al arrancar en el checkout principal (paso 1.7, 2026-12-14): sale del almacén lo que ya trae el
+// HEAD del principal (sin origin, solo él). En un worktree no corre. No se le dice nada a la persona: una
+// nota en la timeline.
+test('al arrancar en el checkout principal se poda el almacén contra su HEAD; en un worktree, no', () => {
+  const ajustes = require('../scripts/lib/ajustes.js');
+  const dir = h.tmp('start-poda');
+  h.repo(dir, { '.gitignore': '.tmp/\n.claude/worktrees/\n', '.claude/harness.json': h.repoManifest('api', h.workspace({ name: 'api', riskPaths: ['a/**', 'b/**'] })) });
+  const at = ['workspaces', { name: 'api' }, 'riskPaths'];
+  const store = () => ajustes.save(dir, { ajustes: [
+    { fecha: '2026-12-14T10:00:00.000Z', detalle: 'zona b', local: false, ops: [{ op: 'add', path: at, value: ['b/**'] }] },
+    { fecha: '2026-12-14T11:00:00.000Z', detalle: 'zona c', local: false, ops: [{ op: 'add', path: at, value: ['c/**'] }] },
+  ] });
+  store();
+  const wt = h.nativeWorktree(dir, 'pedido');
+  start(wt);
+  assert.equal(ajustes.load(dir).ajustes.length, 2, 'en un worktree no poda');
+  const r = start(dir);
+  assert.equal(r.status, 0);
+  assert.doesNotMatch(text(r), /zona b|pod/, 'no se le dice a la persona');
+  assert.deepEqual(ajustes.load(dir).ajustes.map((x) => x.detalle), ['zona c']);
+  const note = require('../scripts/lib/timeline.js').read(dir).filter((e) => e.stage === 'ajuste' && e.result === 'podado');
+  assert.equal(note.length, 1);
+  assert.match(note[0].detail, /zona b/);
+  assert.equal(h.git(dir, 'status', '--porcelain'), '', 'no escribe en el árbol');
 });

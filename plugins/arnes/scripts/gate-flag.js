@@ -4,7 +4,8 @@
 //   head         HEAD del repo del workspace al escribirla
 //   touchedHash  sha256 de la lista ordenada de tocados respecto de HEAD (la de touched-files)
 //   contentHash  sha256 de "ruta\0sha256 del contenido" de cada tocado, trackeado o no
-//   rules        sha256 del manifiesto del workspace y del proyecto, que no están entre los tocados
+//   rules        sha256 de lo que el gate lee de la configuración efectiva del workspace (el manifiesto
+//                con los ajustes guardados, rulesOf), que no está entre los tocados
 //   blobs        { ruta: el blob que git guardaría (git hash-object, que normaliza los finales de
 //                línea como el commit) } de cada tocado; ship comprueba con ellos que el commit
 //                lleva lo verificado, aunque un hook pre-commit reescriba
@@ -44,7 +45,7 @@ const { git, lines, firstLine, help, die } = require('./lib/exec.js');
 const { touched } = require('./touched-files.js');
 const { matchAny } = require('./lib/glob.js');
 const { stateOf, fileHash, movedElsewhere } = require('./lib/huella.js');
-const { rulesHash, carried } = require('./lib/config-propia.js');
+const { fingerprint } = require('./lib/ajustes.js');
 const { checkReview } = require('./review.js');
 const ledger = require('./worktree-ledger.js');
 const issues = require('./lib/issues.js');
@@ -117,6 +118,18 @@ function checkFlag(project, ws, now = new Date()) {
 // que el gate no lee (lo prohibido, las rutas de riesgo, la composición, un campo que el arnés no conoce)
 // vencía la bandera y hacía correr todo de nuevo, también en los demás worktrees a los que viajó el ajuste.
 // wholeRulesOf es la huella del manifiesto entero, la de las banderas escritas hasta la 0.8.7.
+// Desde la 0.9.0 (2026-12-14) un ajuste aprobado no toca el archivo: se guarda fuera del árbol
+// (lib/ajustes.js) y el workspace ya llega con él (manifest.js read). rulesOf lo ve sin más; la huella
+// del archivo entero suma la de los ajustes de esos manifiestos, para que un ajuste guardado siga
+// venciendo una bandera vieja. Sin ajustes es la de siempre.
+// La huella del contenido de esos manifiestos, en orden. Vivía en lib/config-propia.js, que se fue con el
+// viaje de copias (2026-12-14).
+function rulesHash(files) {
+  const h = crypto.createHash('sha256');
+  for (const f of [...new Set(files.filter(Boolean))].sort()) h.update(fs.existsSync(f) ? fs.readFileSync(f) : '-').update('\0');
+  return h.digest('hex');
+}
+
 const GATE_KEYS = ['codeGlobs', 'lintGlobs', 'specPattern', 'sharedPaths', 'conventions', 'testBaseline', 'knownFailures'];
 const rulesOf = (project, ws) => {
   const c = ws.commands || {};
@@ -124,7 +137,12 @@ const rulesOf = (project, ws) => {
   for (const k of GATE_KEYS) read[k] = ws[k];
   return crypto.createHash('sha256').update(JSON.stringify(read)).digest('hex');
 };
-const wholeRulesOf = (project, ws) => rulesHash([ws.manifest, project.file]);
+const wholeRulesOf = (project, ws) => {
+  const files = [ws.manifest, project.file];
+  const whole = rulesHash(files);
+  const own = (project.ajustes || []).filter((a) => files.includes(a.file));
+  return own.length ? crypto.createHash('sha256').update(`${whole}\0${fingerprint(own.map((a) => [a.file, a.ops]))}`).digest('hex') : whole;
+};
 
 // Foto del turno: por workspace, el sha256 de cada archivo de código tocado al enviarse el prompt
 // ({ code: { ruta: sha256 } }), en .tmp/harness/turn.json.
@@ -144,7 +162,13 @@ const ORIGIN_MS = 60 * 60 * 1000;
 // pull o un merge llega igual al árbol y al HEAD, así que no cuenta; lo escrito a mano, sí. Fuera de un
 // repo (la raíz de una carpeta antes de hacerla repo de carpeta) cuenta su contenido: el git init que la
 // persona corre en su terminal deja el mismo archivo sin versionar, y eso no es un cambio de reglas.
-// La copia que el arnés trajo del checkout principal a un worktree (lib/config-propia.js) tampoco.
+// Ya no hay copia del arnés que saltar: desde la 0.9.0 (2026-12-14) no copia el manifiesto entre el
+// checkout principal y los worktrees, y lo aprobado vive fuera del árbol (lib/ajustes.js). Lo único que el
+// arnés escribe en él es lo que ship publica en el commit de una entrega (lib/ajustes-git.js): un archivo
+// que es exactamente el de HEAD más lo aprobado pendiente tampoco cuenta. ship lo escribe justo antes de su
+// commit y lo devuelve a HEAD si el commit falla (2026-12-14); si algo lo corta entre los dos, el Stop no lo
+// toma por un cambio de reglas que la persona tenga que decidir. Lo pendiente es lo que ship escribiría:
+// los ajustes sin la marca de publicado, tal como están, sin mirar git por las marcas (eso es de ship).
 function manifestState(project) {
   // El de un repo que lo perdió también: la composición lo sigue listando, ya sin manifiesto.
   const files = [...new Set([project.file, ...project.workspaces.map((w) => w.manifest || (w.repo && path.join(w.repo, MANIFEST))).filter(Boolean)])];
@@ -152,10 +176,19 @@ function manifestState(project) {
   for (const f of files) {
     const repo = path.dirname(path.dirname(f));
     const r = git(repo, ['status', '--porcelain', '--', MANIFEST]);
-    if ((r.status === 0 && !r.stdout.trim()) || carried(repo)) continue;
+    if (r.status === 0 && !r.stdout.trim()) continue;
+    if (published(f)) continue;
     out[posix(path.relative(project.root, f)) || MANIFEST] = fs.existsSync(f) ? crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex') : 'borrado';
   }
   return out;
+}
+
+function published(file) {
+  try {
+    return require('./lib/ajustes-git.js').plan(file, { comprobar: false }).state === 'escrito';
+  } catch {
+    return false;
+  }
 }
 
 // Las rutas de la configuración que cambiaron desde la foto del turno. Una foto sin esa clave (de una
@@ -195,13 +228,6 @@ function writeTurn(project, workspaces, now = Date.now()) {
   const origin = readTurn(project)[ORIGIN];
   if (origin) snap[ORIGIN] = origin;
   saveTurn(project, snap);
-}
-
-// La foto del turno toma la configuración de ahora: verify la trajo del checkout principal (alDia), y
-// eso no es un cambio de reglas de este turno.
-function acceptManifests(project) {
-  const snap = readTurn(project);
-  if (snap[MANIFESTS] && typeof snap[MANIFESTS] === 'object') saveTurn(project, { ...snap, [MANIFESTS]: manifestState(project) });
 }
 
 // Inicio del turno: cuándo prompt-context dejó la foto; null sin foto. Una foto de antes de SINCE
@@ -302,7 +328,7 @@ function status(project) {
   return { root: posix(project.root), workspaces, worktrees };
 }
 
-module.exports = { stateOf, flagPath, writeFlag, checkFlag, eolOf, lastPath, writeLast, readLast, turnPath, readTurn, writeTurn, turnStart, takeOrigin, codeChangedSince, manifestsChanged, acceptManifests, status };
+module.exports = { stateOf, flagPath, writeFlag, checkFlag, eolOf, lastPath, writeLast, readLast, turnPath, readTurn, writeTurn, turnStart, takeOrigin, codeChangedSince, manifestsChanged, rulesHash, status };
 
 function main() {
   let args;

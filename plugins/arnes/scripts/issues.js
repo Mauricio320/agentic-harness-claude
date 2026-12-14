@@ -65,7 +65,6 @@ const apps = require('./lib/app.js');
 
 const ledger = require('./worktree-ledger.js');
 const carpeta = require('./worktree-carpeta.js');
-const config = require('./lib/config-propia.js');
 
 const exists = (p) => {
   try {
@@ -154,8 +153,10 @@ function plan(project, r, conCambios = false) {
   if (w && exists(w.path)) {
     const at = w.path;
     const nested = (carpeta.readState(loadProject(w.path) || { root: w.path }).repos || []).filter((x) => x.status === 'vivo' && exists(x.path));
-    // La copia de la configuración que trajo el arnés no es un cambio sin commitear (lib/config-propia.js).
-    const own = rescate.dirtyIn(w.path, [...ledger.liveLinks(w.path), ...carpeta.ownOf({ links: [], copies: [], copiedDirs: [], path: w.path, main: w.main })]);
+    // Un harness.json cambiado cuenta como cualquier archivo: el arnés ya no deja copias de la
+    // configuración en un worktree (2026-12-14, lib/ajustes.js), y saltar la copia vieja no la salvaba
+    // cuando el principal avanzaba: quedaba como trabajo y frenaba el cierre.
+    const own = rescate.dirtyIn(w.path, ledger.liveLinks(w.path));
     const kept = nested.map((x) => [x, rescate.dirtyIn(x.path, [...ledger.liveLinks(x.path), ...carpeta.ownOf(x)])]).filter(([, d]) => d.length);
     const lost = kept.map(([x, d]) => `${path.basename(x.repo)} tiene ${d.length} archivo(s) sin commitear (${d.slice(0, 3).join(', ')})`).join(' y ');
     const lock = lockOf(w.main, w.path);
@@ -312,10 +313,7 @@ function clean(project, slug, write, conCambios = false) {
     console.log(`${ok ? i.done || 'borrado' : 'no se pudo'} ${i.what} ${i.label}${ok ? '' : `: ${firstLine(res.stderr || res.stdout || '')}`}`);
   }
   for (const i of items.filter((x) => x.exit)) {
-    if (i.at) {
-      const p = carpeta.protect(i.at);
-      if (!p.pending.length) config.drop(i.at);
-    }
+    if (i.at) carpeta.protect(i.at);
     console.log(`falta ${i.what} ${i.label}: sal de él con ExitWorktree y action "remove"; si no te deja porque la sesión no es su dueña, sal con action "keep" y no lo borres a mano: se borra solo cuando el issue cierre`);
   }
   for (const i of items.filter((x) => x.why)) console.log(`se queda ${i.what} ${i.label}: ${i.why}`);

@@ -31,7 +31,6 @@ const { mergeTargets, unmerged, refExists } = require('../lib/branches.js');
 const { linkedWorktree, targetOf, liveLinks, nativeWork } = require('../worktree-ledger.js');
 const { nativeWorktree } = require('../lib/worktree-nativo.js');
 const carpeta = require('../worktree-carpeta.js');
-const config = require('../lib/config-propia.js');
 const apps = require('../lib/app.js');
 
 // La app que levantó el arnés en el worktree de dir, parada antes de borrarlo. → null, o el motivo
@@ -110,11 +109,8 @@ if (require.main === module) {
     if (ti.action !== 'remove') return null;
     const dir = path.resolve(input.cwd || process.cwd());
     const why = judge(dir);
-    if (why) return deny(`arnes: ${why}`);
-    // La copia de la configuración que trajo el arnés no es trabajo: se va antes, para que Claude Code
-    // no la cuente como un cambio sin commitear y pida descartarla.
-    const top = git(dir, ['rev-parse', '--show-toplevel']);
-    if (top.status === 0) config.drop(path.resolve(top.stdout.trim()));
-    return null;
+    // Ya no quita antes una copia del harness.json (2026-12-14: desde la 0.9.0 el arnés no la deja, lo
+    // aprobado vive fuera del árbol en lib/ajustes.js; un harness.json cambiado aquí es de la persona).
+    return why ? deny(`arnes: ${why}`) : null;
   });
 }

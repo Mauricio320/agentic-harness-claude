@@ -285,7 +285,12 @@ test('(d) la configuración cambiada por el shell en el turno bloquea una vez; l
   const r = stop(root);
   assert.equal(r.out.decision, 'block');
   assert.match(r.out.reason, /^arnes: este turno cambió la configuración del arnés de api fuera de init y setup: son las reglas que aplica/);
-  assert.match(r.out.reason, /decidir si queda es de ella, con \/arnes:init o deshaciéndolo en su terminal/);
+  // 2026-12-14: le dice al modelo qué correr; a la persona no le pide git.
+  assert.match(r.out.reason, /Si no era la intención, devuélvela a la del último commit con git -C "[^"]+" restore \.claude\/harness\.json \(queda una copia\); en un conflicto de git, júntala con node "[^"]+\/ajuste\.js" resuelve\. Si el cambio hace falta, propónlo con node "[^"]+\/ajuste\.js" propone --archivo <ruta>/);
+  assert.match(r.out.reason, /No le pidas git a la persona\./);
+  assert.doesNotMatch(r.out.reason, /decidir si queda|en su terminal/);
+  const back = /git -C "([^"]+)" restore/.exec(r.out.reason)[1];
+  assert.equal(path.resolve(back), path.resolve(root), 'el comando apunta al repo del archivo');
   assert.match(notes(root).pop().detail, /^turno bloqueado configuración cambiada: \.claude\/harness\.json$/);
 
   promptAt(root);
@@ -357,6 +362,7 @@ test('(d) el manifiesto de un repo de la carpeta borrado en el turno bloquea; en
   const r = stop(root);
   assert.equal(r.out.decision, 'block');
   assert.match(r.out.reason, /cambió la configuración del arnés de api/);
+  assert.match(r.out.reason, /git -C "[^"]+\/api" restore \.claude\/harness\.json/, 'en una carpeta, el comando va al repo de adentro');
   assert.match(notes(root).pop().detail, /configuración cambiada: api\/\.claude\/harness\.json/);
 
   const solo = h.tmp('stop-solo-sin');
@@ -364,7 +370,8 @@ test('(d) el manifiesto de un repo de la carpeta borrado en el turno bloquea; en
   fs.rmSync(path.join(solo, '.claude', 'harness.json'));
   const s = stop(solo);
   assert.equal(s.out.decision, undefined);
-  assert.match(s.out.systemMessage, /^arnes: falta la configuración del arnés en .*; el arnés está apagado ahí hasta que vuelva/);
+  assert.match(s.out.systemMessage, /^arnes: falta la configuración del arnés en .*; el arnés está apagado ahí hasta que vuelva: Claude la devuelve a la del último commit antes de escribir en ese repo\.$/);
+  assert.doesNotMatch(s.out.systemMessage, /commitees|tu terminal/, 'a la persona no le pide git');
 });
 
 // ---------- (b) worktrees del issue sin integrar ----------
