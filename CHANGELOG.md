@@ -2,6 +2,35 @@
 
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). Versionado semver: un tag `vX.Y.Z` cubre `arnes`, `arnes-ui` y `arnes-mod`.
 
+## [0.9.0] - 2026-12-14
+
+Sale de auditar 16 sesiones reales del 3 al 11 de diciembre, ocho en renova365 y ocho en academico, todas con la 0.8.11. La persona lo resumió así: «me pidió commitear harness json y se paraba, esto no debe ser así, debe ser agnóstico a todo». En tres sesiones (57995e1b, 9ad32965, c97beca0), seis turnos terminaron pidiéndole un comando de git por el `.claude/harness.json`. La causa era una sola: el arnés guardaba lo aprobado dentro de un archivo que el repo versiona, y lo copiaba entre el checkout principal y los worktrees. El plan y la evidencia están en `docs/CAMBIOS-AUDITORIA-0.8.11.md`, etapa 1.
+
+### Cambiado
+- Lo que la persona aprueba sobre un `harness.json` ya no modifica el archivo. Se guarda fuera del árbol, una vez por repo, en `<carpeta .git común>/arnes/ajustes.json`, y el arnés lo aplica encima del archivo de la rama cada vez que lee la configuración. Vale en el checkout principal y en todos los worktrees de ese repo sin copiar nada, y `git status` no lo muestra.
+- Proponer un cambio de un `harness.json` trabaja sobre un borrador: `ajuste.js propone` lo escribe, el modelo lo edita, y la segunda llamada dice el cambio en palabras. Con el sí de la persona, `aprueba` lo guarda. `--local` marca lo que es de esta máquina y nunca se publica. `settings*.json`, `rules/` y `hooks/` siguen como antes, y aprobar uno abre ese turno solo ese archivo.
+- La entrega publica el ajuste: lo aprobado viaja en el commit del pedido siguiente de ese repo, solo con sus líneas, y la pregunta del push lo nombra. Cada ajuste viaja una vez. Un repo que solo tiene un ajuste pendiente ya no se vuelve una entrega.
+- Se fue el viaje de copias (`lib/config-propia.js`, `carry`, `giveBack`). Un worktree de un repo que no versiona su manifiesto lee el del checkout principal.
+- Un `harness.json` modificado en el árbol cuenta como cualquier archivo: es de la persona o de git.
+- `/arnes:init --ajustar` y `adopt.js complete --write` sobre un manifiesto versionado guardan fuera del árbol, y solo con init o setup en curso.
+
+### Corregido
+- Un `harness.json` con marcas de conflicto, o que no valida, ya no apaga el arnés: se usa el del último commit y se dice en una línea. `ajuste.js resuelve` junta los dos lados del conflicto, con las listas completas de ambos, y lo deja en el stage.
+- El guard deja leer el `harness.json` con `sed -n` y `awk`, sacar del stage cualquier archivo de configuración, y devolver el `harness.json` a como lo trae git; si tenía una edición a mano, antes guarda una copia. `--ours` y `--theirs` se niegan y mandan a `resuelve`. El commit que cierra un merge, un rebase, un cherry-pick o un `merge --squash` pasa si el `harness.json` que lleva es válido. Eran 12 negativas en 7 sesiones.
+- ship ya no sube el `harness.json` entero. En 57995e1b subía una copia vieja que le quitaba a develop unas 250 líneas.
+- Ningún mensaje manda a la persona a commitear, sacar del stage, guardar o copiar la configuración.
+- Los worktrees de pedidos ya fusionados cuya única diferencia era la copia vieja del `harness.json` vuelven a cerrarse solos, después de la migración.
+
+### Agregado
+- Migración, una vez por repo, en el primer arranque con esta versión. Las copias viejas del `harness.json` en los worktrees vuelven a como las trae git, lo que el checkout principal agregaba pasa a un ajuste, y se borran los rescates que solo guardaban ese archivo. Antes copia todo a `<carpeta .git común>/arnes/antes/`, no toca un checkout con una operación de git a medias, y lo dice en una línea. `node plugins/arnes/scripts/lib/migracion.js mirar`, desde la raíz de un proyecto, muestra lo que haría sin escribir nada.
+- Poda: un ajuste sale del almacén cuando ya lo traen origin y el checkout principal.
+- El almacén y sus copias están cerrados para Edit, Write y el shell, y guardar lleva candado: dos sesiones que aprueban a la vez no se pisan.
+
+### Notas
+- La primera publicación de un ajuste reescribe el manifiesto en JSON de dos espacios. El de renova365/api tiene una línea que no lo es (`"typecheck": ["npx tsc --noEmit"]`), y la primera entrega con un ajuste la normaliza.
+- Límites conocidos. Si el equipo cambia en git el mismo valor de un ajuste antes de que llegue al checkout principal, el ajuste guardado sigue ganando en esta máquina hasta que alguien proponga otro. En un repo que fusiona por squash y borra la rama, la marca de publicado se pierde y el ajuste puede viajar otra vez. Un manifiesto que no está en la raíz de su repo guarda sus ajustes por checkout.
+- Medido el 2026-12-14 con el modo mirar: en renova365 hay 20 copias viejas y 13 rescates de un solo archivo; en academico, 46 y 9. En los dos, los checkouts principales están limpios.
+
 ## [0.8.11] - 2026-11-27
 
 Sale de una sesión real en academico (2026-11-27). La persona escribió `/arnes:sync` como primer mensaje y la sesión nació dentro de un worktree. No lo abrió el arnés: la app de escritorio, con su interruptor Worktree encendido, arranca cada sesión en uno propio antes del primer mensaje, sea cual sea el pedido, y el arnés le trae adentro todos los repos. En academico pasó en las doce sesiones abiertas desde el 23 de noviembre, también en las de consulta; en renova365, con el interruptor apagado, no. Adentro, sync creó cuatro ramas de respaldo para no traer nada, y el cambio chico que siguió heredó dependencias viejas.
