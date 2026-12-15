@@ -268,7 +268,7 @@ test('complete: lo que un ajuste guardado ya trae no se propone', () => {
   assert.doesNotMatch(r.stdout, /front · contract/);
 });
 
-test('folder-settings: el settings.json del repo de carpeta fija el marketplace a un ref y habilita los tres plugins, sin tocar lo demás', () => {
+test('folder-settings: el settings.json del repo de carpeta fija el marketplace a un ref y habilita arnes y arnes-mod, sin arnes-ui y sin tocar lo demás', () => {
   const root = h.tmp('adopt-settings');
   h.repo(path.join(root, 'api'), { '.claude/harness.json': h.repoManifest('api') });
   h.write(root, '.claude/harness.json', h.manifestJson({ version: 1, name: 'carpeta', repos: [{ path: 'api' }] }));
@@ -282,10 +282,23 @@ test('folder-settings: el settings.json del repo de carpeta fija el marketplace 
   assert.equal(adopt(root, ['folder-settings', '--marketplace', url, '--ref', 'v0.6.0', '--write']).status, 0);
   const s = JSON.parse(fs.readFileSync(path.join(root, '.claude/settings.json'), 'utf8'));
   assert.equal(s.model, 'opus');
-  assert.deepEqual(s.enabledPlugins, { 'otro@x': true, 'arnes@agentic-harness': true, 'arnes-ui@agentic-harness': true, 'arnes-mod@agentic-harness': true });
+  assert.deepEqual(s.enabledPlugins, { 'otro@x': true, 'arnes@agentic-harness': true, 'arnes-mod@agentic-harness': true });
   r = adopt(root, ['folder-settings', '--marketplace', url, '--ref', 'main']);
   assert.equal(r.status, 0);
   assert.match(r.stdout, /ya está fijado a .*v0\.6\.0.*; no lo cambio/);
+});
+
+test('folder-settings no vuelve a encender un plugin que el proyecto dejó en false', () => {
+  const root = h.tmp('adopt-apagado');
+  h.repo(path.join(root, 'api'), { '.claude/harness.json': h.repoManifest('api') });
+  h.write(root, '.claude/harness.json', h.manifestJson({ version: 1, name: 'carpeta', repos: [{ path: 'api' }] }));
+  const url = 'https://gitlab.com/g/agentic-harness.git';
+  h.write(root, '.claude/settings.json', JSON.stringify({ extraKnownMarketplaces: { 'agentic-harness': { source: { source: 'git', url, ref: 'main' } } }, enabledPlugins: { 'arnes@agentic-harness': true, 'arnes-ui@agentic-harness': false, 'arnes-mod@agentic-harness': false } }));
+  const before = fs.readFileSync(path.join(root, '.claude/settings.json'), 'utf8');
+  const r = adopt(root, ['folder-settings', '--marketplace', url, '--write']);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /ya tiene el marketplace y los plugins/);
+  assert.equal(fs.readFileSync(path.join(root, '.claude/settings.json'), 'utf8'), before);
 });
 
 test('folder-settings sin --ref fija el marketplace a main', () => {

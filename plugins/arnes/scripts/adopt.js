@@ -64,12 +64,14 @@
 //                           el escritorio). --write agrega las líneas que falten; se commitea en el repo
 //   folder-settings [--marketplace <url>] [--ref <tag o rama>] [--write]
 //                           el .claude/settings.json del repo de carpeta: extraKnownMarketplaces con el
-//                           marketplace del arnés fijado a ese tag o rama y enabledPlugins con los tres
-//                           plugins. Sin --marketplace, la url es la del marketplace con que está
+//                           marketplace del arnés fijado a ese tag o rama y enabledPlugins con arnes y
+//                           arnes-mod. arnes-ui no va: solo muestra, y lo enciende cada persona para su
+//                           usuario. Sin --marketplace, la url es la del marketplace con que está
 //                           instalado este plugin (known_marketplaces.json de la configuración de
 //                           Claude Code); sin --ref, main, donde se publica cada versión, aunque el
 //                           instalado esté fijado a otra rama.
-//                           --write agrega lo que falte; un marketplace ya fijado no se cambia
+//                           --write agrega lo que falte; un marketplace ya fijado no se cambia, ni un
+//                           plugin que el proyecto dejó en false
 // Exit: 0 ok · 1 algo que hacer o que no se pudo: un workspace cuyo contrato de tests no se lee, una base
 //       que no se captura, hooks del arnés anterior, permisos o CLAUDE.md que faltan sin --write, o un
 //       paso de all que no pudo avanzar · 2 uso inválido o sin manifiesto
@@ -95,7 +97,9 @@ const { read: readTimeline, prepOpen } = require('./lib/timeline.js');
 const FIELDS = ['conventions', 'riskPaths', 'forbidden', 'afterBuild', 'contract', 'lintGlobs', 'relatedSpecs'];
 const MARKETPLACE = 'agentic-harness';
 const MAIN = 'main';
-const PLUGINS = ['arnes', 'arnes-ui', 'arnes-mod'];
+// Los que el proyecto enciende para todos. arnes-ui queda fuera: el ajuste del proyecto le gana al de la
+// persona, y quien lo apagaba para sí lo volvía a tener encendido en cada worktree.
+const PLUGINS = ['arnes', 'arnes-mod'];
 const GIT_READ = ['status', 'diff', 'log', 'show', 'rev-parse', 'ls-files', 'merge-base'].map((c) => `Bash(git ${c} *)`);
 const EXTRA = ['Bash(glab issue view *)', 'Bash(gh issue view *)'];
 
@@ -518,7 +522,7 @@ function folderSettings(project, marketplace, ref, write) {
   const known = (s.extraKnownMarketplaces || {})[MARKETPLACE];
   if (known) console.log(`${MARKETPLACE} ya está fijado a ${JSON.stringify(known.source)}; no lo cambio`);
   else add.push(['extraKnownMarketplaces', MARKETPLACE, { source: { source: 'git', url: marketplace, ref } }]);
-  for (const p of PLUGINS) if (!(s.enabledPlugins || {})[`${p}@${MARKETPLACE}`]) add.push(['enabledPlugins', `${p}@${MARKETPLACE}`, true]);
+  for (const p of PLUGINS) if (!(`${p}@${MARKETPLACE}` in (s.enabledPlugins || {}))) add.push(['enabledPlugins', `${p}@${MARKETPLACE}`, true]);
   if (!add.length) {
     console.log(`${file}: ya tiene el marketplace y los plugins`);
     return 0;
