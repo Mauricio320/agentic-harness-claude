@@ -2,6 +2,23 @@
 
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). Versionado semver: un tag `vX.Y.Z` cubre `arnes`, `arnes-ui` y `arnes-mod`.
 
+## [0.9.4] - 2026-12-15
+
+Varias sesiones a la vez. Sale de la auditoría de diciembre y de la pregunta de la persona sobre cómo conviven los worktrees del arnés con los de la app de escritorio. Esta versión trae lo que no depende de probar en la app; lo demás espera dos ensayos que están escritos en `docs/CAMBIOS-AUDITORIA-0.8.11.md`, etapa 4.
+
+### Cambiado
+- En un worktree que abrió la app de escritorio, con nombre al azar, la rama de cada repo traído pasa al nombre del pedido cuando se aprueba el plan. Salía `feature/loving-neumann-a3ef72` (00bc2ebe, bfbe00f5, 209155c4). No se renombra una rama que ya está en origin, ni si el nombre nuevo ya existe, ni si la usa otro pedido sin cerrar, y cada caso se dice en una línea. Un worktree que abrió el arnés no cambia.
+- El protocolo del arranque dice que al lanzar otra sesión no se le pide worktree: el del pedido lo abre el arnés. El texto no creció.
+
+### Corregido
+- Un repo traído al worktree después que otro dejaba la URL del back, en el `.env` del front, apuntando al puerto del checkout principal: los puertos se corrían una sola vez por archivo copiado. Ahora las copias ya corridas siguen los puertos del recién llegado, sin mover dos veces el mismo.
+- El puerto de `ng serve` de un client traído después que la api se quedaba en el del checkout principal.
+- Recuperar un worktree después del renombre trae cada repo en la rama que anotó el pedido, no en el nombre viejo.
+
+### Notas
+- Pendiente de dos ensayos en la app de escritorio: que el arnés quite el pedido de worktree al lanzar una sesión, y que una sesión reanudada vuelva a su worktree. No se sabe todavía si los hooks de un plugin ven el lanzamiento.
+- El puerto 3000 que chocó en tres sesiones de academico no sale del arnés: está escrito en el script `dev` de informes-front (`-p 3000`), y el arnés corre los puertos de los `.env`, no los de un comando. Se arregla con un ajuste del manifiesto de ese proyecto. Si el arnés debe tratar un puerto escrito en el comando como propio queda como decisión de la persona.
+
 ## [0.9.3] - 2026-12-14
 
 Lo chico sin trabas. Sale de la misma auditoría de diciembre: lo que quedó de la 0.8.10, que trajo el carril corto y el retoque, y las negativas falsas del guard de `.env`. El plan está en `docs/CAMBIOS-AUDITORIA-0.8.11.md`, etapa 3.
