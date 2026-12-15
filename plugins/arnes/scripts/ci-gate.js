@@ -28,16 +28,16 @@
 'use strict';
 
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
 const { parseArgs } = require('util');
 const { requireProject, selectWorkspaces, harnessDir, posix } = require('./lib/manifest.js');
 const { matchAny } = require('./lib/glob.js');
-const { git, sh, quote, runExpanded, firstLine, tail, help, die } = require('./lib/exec.js');
-const { link, unlink } = require('./lib/links.js');
+const { git, runExpanded, tail, help, die } = require('./lib/exec.js');
+const copiaBase = require('./lib/copia-base.js');
 const { touched, deleted } = require('./touched-files.js');
 const tb = require('./typecheck-baseline.js');
 const tbl = require('./test-baseline.js');
+const { selectSpecs } = require('./test-select.js');
 const conventions = require('./conventions.js');
 const { splitLint } = require('./lib/lint.js');
 const { writeLast } = require('./gate-flag.js');
@@ -87,14 +87,6 @@ function baseOf(ws, explicit) {
   return { error: `sin base: no hay merge-base con origin/${branch} ni ${branch}; pasa --base` };
 }
 
-// Quita los enlaces sin seguirlos; solo después se borra el directorio temporal. Si un enlace no
-// se pudo quitar, el temporal se deja en disco antes que arriesgar borrar node_modules del workspace.
-function cleanup(tmp, links) {
-  const safe = links.every((l) => unlink(l) === null);
-  if (safe) fs.rmSync(tmp, { recursive: true, force: true });
-  return safe ? null : `no se pudo quitar un enlace; queda ${tmp} para borrar a mano`;
-}
-
 // Un base que todavía no trae el workspace (el commit inicial vacío de un repo nuevo, o un workspace
 // que nace en este issue) no tiene diagnósticos: todo lo de ahora es nuevo. git archive fallaba con
 // «pathspec did not match» y el typecheck quedaba en rojo sin nada que corregir.
@@ -104,27 +96,15 @@ function baseWithout(ws, hash) {
   return r.status === 0 && !r.stdout.trim();
 }
 
+// La copia del base (git archive, node_modules enlazado y la limpieza que quita los enlaces antes de
+// borrar) vive en lib/copia-base.js desde el 2026-12-15: la comparte el paso en rojo (test-red.js).
 function baseTypecheck(ws, hash, cmds) {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'arnes-base-'));
-  const links = [];
+  const copia = copiaBase.extraer(ws, hash);
   try {
-    const relWs = posix(path.relative(ws.gitRoot, ws.dir)) || '.';
-    const pipe = `git -C ${quote(ws.gitRoot)} archive --format=tar ${hash} -- ${quote(relWs)} | tar -x -f -`;
-    const r = sh(pipe, tmp);
-    if (r.status !== 0) return { error: `git archive del base falló: ${firstLine(r.out)}` };
-    const baseDir = path.join(tmp, relWs);
-    for (let dir = ws.dir; ; dir = path.dirname(dir)) {
-      const nm = path.join(dir, 'node_modules');
-      const dst = path.join(tmp, path.relative(ws.gitRoot, dir), 'node_modules');
-      if (fs.existsSync(nm) && !fs.existsSync(dst)) {
-        fs.mkdirSync(path.dirname(dst), { recursive: true });
-        if (link(nm, dst) === 'link') links.push(dst);
-      }
-      if (path.relative(ws.gitRoot, dir) === '' || path.dirname(dir) === dir) break;
-    }
-    return tb.runTypecheck(cmds, baseDir);
+    if (copia.error) return { error: copia.error };
+    return tb.runTypecheck(cmds, copia.dir);
   } finally {
-    const warn = cleanup(tmp, links);
+    const warn = copiaBase.limpiar(copia);
     if (warn) process.stderr.write(`ci-gate: ${warn}\n`);
   }
 }
@@ -199,10 +179,15 @@ function stepLint(ws, code) {
 }
 
 // Los specs de test-select, juzgados contra la línea base de tests y las fallas conocidas.
+// Con commands.relatedSpecs, la primera línea dice cuántos sumó o por qué quedaron solo los de nombre
+// (2026-12-15, H24). test-select ya lo corrió para planTests y no lo repite.
 function stepTests(ws, files) {
   if (!ws.commands.test && !ws.commands.testAll && !ws.commands.testJson) return { status: 'omitido', detail: 'sin commands.test' };
-  const r = tbl.checkTests(ws, tbl.planTests(ws, files));
-  return r.status === 'falla' ? { ...r, first: firstTests(r.out) || { what: r.detail } } : r;
+  const p = tbl.planTests(ws, files);
+  const r = tbl.checkTests(ws, p);
+  const note = p.specs && !p.all ? selectSpecs(ws, files).note : undefined;
+  const out = [note, r.out].filter(Boolean).join('\n') || undefined;
+  return r.status === 'falla' ? { ...r, out, first: firstTests(r.out) || { what: r.detail } } : { ...r, out };
 }
 
 function main() {

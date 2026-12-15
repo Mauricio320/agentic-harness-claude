@@ -17,7 +17,7 @@ Quien ejecuta actualiza la columna Estado al empezar y al cerrar cada etapa: `pe
 | 6 | Cada quien elige el modelo y el esfuerzo de sus agentes | 0.9.2 | `feature/0.9.2-agentes-a-gusto` | nada | commiteada en local el 2026-12-14; pedida ese día |
 | 3 | Lo chico sin trabas | 0.9.3 | `feature/0.9.3-lo-chico` | las decisiones D5 y D6 | commiteada en local el 2026-12-14, sin el paso 3.9 |
 | 4 | Varias sesiones a la vez: app de escritorio y puertos | 0.9.4 | `feature/0.9.4-varias-sesiones` | dos ensayos en la app de escritorio y la decisión D7 | commiteada en local el 2026-12-15 con 4.1, 4.2 y 4.5; 4.3 y 4.4 esperan los ensayos |
-| 5 | El verde dice algo de las pruebas | 0.10.0 | `feature/0.10.0-pruebas` | nada | pendiente |
+| 5 | El verde dice algo de las pruebas | 0.10.0 | `feature/0.10.0-pruebas` | las decisiones D8 y D9 | commiteada en local el 2026-12-15 |
 
 Por qué este orden:
 
@@ -72,6 +72,8 @@ Si la persona no dijo otra cosa antes de que empiece la etapa, vale la recomenda
 | D4 | 5 | Un ejemplo del plan que nadie pudo correr, ¿frena la entrega en zonas de riesgo? | No. Ya sale en la pregunta del push, y frenar obligaría a la persona a correrlo ella para destrabar la entrega. |
 | D5 | 3 | Al subir con MR, ship borra el plan, los informes, los reportes de la revisión, las fotos de typecheck y los logs de la app (H20, comprobado). ¿Se conserva algo? | Dejarlo como está. El MR lleva los criterios y la evidencia, y el worktree se borra igual al salir. Quedan la línea de tiempo, la marca de revisión, la bandera, la evidencia de los ejemplos y el registro del pedido. |
 | D6 | 3 | ¿Entra el paso 3.9, que init haga él mismo el commit de lo que crea al adoptar un proyecto? | Sí, en una ronda aparte: cambia lo que el arnés commitea por su cuenta. |
+| D8 | 5 | Los specs relacionados no tienen tope: si un cambio toca algo que usa medio proyecto, verify los corre todos. ¿Se pone un tope, en número o en tiempo? | Todavía no. Medido en renova365/api solo listando: de 5 a 167 specs por cambio. Falta saber cuánto tarda correrlos; activar el comando en un proyecto, mirar los tiempos reales y decidir con ese dato. |
+| D9 | 5 | En el carril corto y con `--trivial`, ¿verify le pide al test-writer una prueba para el archivo que cambió? | No, y así quedó hecho: lo chico no lanza agentes. El paso en rojo mide igual y lo que falte sale en la línea del push. |
 | D7 | 4 | Un puerto escrito en el comando de la app (`-p 3000`, `--port 3000`), ¿lo trata el arnés como puerto propio del workspace y lo corre en cada worktree, como ya hace con `ng serve`? | No por ahora: depende de que cada herramienta tome el último valor repetido. Primero el ajuste del manifiesto de informes-front (§8), que lo resuelve sin tocar el arnés. |
 
 ## 3. Etapa 1 (0.9.0): el arnés no ensucia el `harness.json` versionado
@@ -481,10 +483,10 @@ No es fricción, es alcance. Hoy el verde dice «compila, cumple las convencione
 
 Sobre un `git clone` local de renova365/api a un temporal (regla 11), con un diff tomado de un PR real.
 
-- **El comando de jest**: que `npx jest --findRelatedTests <archivos> --listTests` imprime una ruta por línea, contra la documentación de jest y corriéndolo. Y dentro de una carpeta bajo `.claude/worktrees/`: jest ignora las rutas con `.claude` (comentario de `checkTests`, «no corrió ningún test»), y la lista podría salir vacía ahí. `Resultado:` pendiente.
-- **Cuántos specs y cuánto tarda**: con diez PR recientes, cuántos specs relacionados devuelve y cuánto tarda el gate con ellos. Si el caso típico pasa de unos pocos minutos, se le propone a la persona un tope antes de publicar; sin ese dato no se inventa uno. `Resultado:` pendiente.
-- **jest sobre la copia del base, en Windows**: dentro de un temporal con `node_modules` por junction, con la ruta corta del temporal (`MAURIC~1`) y con la caché de ts-jest. `Resultado:` pendiente.
-- **Karma**: cuánto tarda `ng test` sobre una copia del base con unos pocos specs. Si son minutos, el paso en rojo queda apagado para Karma. `Resultado:` pendiente.
+- **El comando de jest**: que `npx jest --findRelatedTests <archivos> --listTests` imprime una ruta por línea, contra la documentación de jest y corriéndolo. Y dentro de una carpeta bajo `.claude/worktrees/`: jest ignora las rutas con `.claude` (comentario de `checkTests`, «no corrió ningún test»), y la lista podría salir vacía ahí. `Resultado:` con jest 30.5.2 imprime solo rutas, una por línea, absolutas y con barras invertidas; sin relacionados, una línea vacía; un archivo que no existe lo ignora. Dentro de `.claude/worktrees/` lista igual, sin ninguna opción. El 0 de 0 de aquel comentario no se reprodujo, y su causa sigue sin saberse.
+- **Cuántos specs y cuánto tarda**: con diez PR recientes, cuántos specs relacionados devuelve y cuánto tarda el gate con ellos. Si el caso típico pasa de unos pocos minutos, se le propone a la persona un tope antes de publicar; sin ese dato no se inventa uno. `Resultado:` medido solo listando, sobre el checkout real de renova365/api y sin correr ninguna prueba: diez commits de 1 a 3 archivos de código dieron 5, 8, 19, 83 y 167 specs relacionados; listar tarda unos 4,5 s (24 s con la caché fría). Entre los 167 hay 9 de integración con Postgres. Cuánto tarda correrlos no se midió, porque esas nueve podían tocar una base real. Es la decisión D8.
+- **jest sobre la copia del base, en Windows**: dentro de un temporal con `node_modules` por junction, con la ruta corta del temporal (`MAURIC~1`) y con la caché de ts-jest. `Resultado:` probado con jest 30.5.2 sobre un proyecto de juguete sin TypeScript: clasifica bien, lee los resultados desde la copia con la ruta corta, carga una dependencia a través del junction y no deja nada en el temporal; con el tope vencido no queda ningún proceso vivo. Con ts-jest y sobre código real no se probó.
+- **Karma**: cuánto tarda `ng test` sobre una copia del base con unos pocos specs. Si son minutos, el paso en rojo queda apagado para Karma. `Resultado:` no se midió; el paso en rojo quedó apagado para Karma y lo dice en una línea.
 
 ### Pasos, en orden
 
@@ -534,6 +536,23 @@ Sobre un `git clone` local de renova365/api a un temporal (regla 11), con un dif
 - `agents/test-writer.md`, en «Qué probar»: por cada regla con un umbral, un rango o una fecha de corte, dos casos por borde (el último valor de un lado y el primero del otro); por cada combinación de condiciones que da un resultado distinto, un caso; en algo con estados, cada paso permitido y al menos uno prohibido.
 - `skills/plan`, en `## Ejemplos`: cuando un criterio tiene un umbral, un ejemplo de cada lado.
 
+### Lo que cambió respecto de este plan
+
+- Un solo test-writer por archivo y por plan. La primera versión podía lanzar dos por el mismo archivo y devolver un spec en cada verify; ahora el test-writer comprueba su propio caso con el paso en rojo y lo corrige una vez, y verify no devuelve lo que ya se le pidió.
+- El carril corto y `--trivial` no piden prueba para el archivo que cambió (decisión D9): lo chico no lanza agentes. Miden igual y lo dicen en el push.
+- Después de un merge (`verify --base`) no se pide nada al test-writer ni se lleva esa medición a la entrega: es trabajo de otros.
+- Un test anotado en `known-failures.txt` no cuenta como «falla sin el cambio».
+- Cuando el paso en rojo no puede correr por una razón del repo (sin adaptador, sin `specPattern`, Karma), la entrega no dice nada; la línea queda en el informe de verify. Repetida en cada push enseñaba a no leerla.
+- La copia del base se limpia también si algo falla a mitad, y cada corrida barre las copias de más de seis horas quitando primero sus enlaces. Una copia huérfana dejaba un junction vivo hacia el `node_modules` real.
+- `verify --sin-caso "archivo: por qué"` lleva al MR lo que contestó el test-writer cuando no agrega un caso.
+
+### Resultado (2026-12-15)
+
+- Hecha en la rama `feature/0.10.0-pruebas`. Los pasos 5.1, 5.2 y 5.6 se hicieron en paralelo, cada uno en su copia del repo, y se juntaron sin conflictos. Suite: 773 tests en verde (eran 737).
+- Límites de la clasificación, que no se resuelven sin correr más cosas: dos archivos que comparten spec salen los dos «demostrado» aunque solo uno haga fallar la prueba; una prueba que falla en el base porque usa un fixture nuevo que no se copia sale «demostrado» por un motivo que no es el arreglo; si el caso lo demuestra un spec relacionado y no el de su nombre, el archivo sale «sin prueba nueva».
+- Sin medir: cuánto más tarda verify en un arreglo de un archivo en renova365/api. En un proyecto de juguete el paso en rojo suma medio segundo.
+- Vistos de paso, anteriores a la etapa: `ship.js` reconoce el carril corto pero no el plan trivial, que sigue pasando por el revisor; los nombres de archivo van entre comillas dobles en los comandos, y en `cmd.exe` un `%VAR%` dentro del nombre se expande.
+
 ### Listo cuando
 
 - Un arreglo en una función que usan dos módulos corre los specs de los dos.
@@ -549,7 +568,7 @@ Cada una con el sí de la persona, en una sesión del proyecto.
 - renova365 y academico, después de la etapa 2: correr el cierre en modo mirar y presentarle qué se cierra solo y qué pide su decisión. Hay rescates con trabajo de verdad que no se borran sin ella: en renova365, `bitacora-auditoria-cuentas-pagar` (29 archivos en api y 14 en client), `menu-lateral-grupo-gestion` (22 y 2), `correccion-datos-facturas-divididas` (19 y 1), `eliminar-documento-soporte-ya` (2) y `generar-documento-soporte-desde-2` (2 y 1).
 - academico, después de la etapa 3: el ajuste de `commands.app` y `specPattern` en api-informes (H22). El comando que da su README es `java -Dpdv.pdf.renderer=apps/renderer-pdf/target/renderer-pdf-0.1.0-SNAPSHOT.jar -jar apps/reports-api/target/reports-api-0.1.0-SNAPSHOT.jar`; confirmar además que su `.env` declara `PDV_API_PORT`, para que el arnés lo corra en cada worktree.
 - academico, después de la etapa 4 (H23): en informes-front, proponer `commands.app` con `pnpm exec next dev --experimental-https`, sin `-p`, y `PORT=3000` en su `.env` y su `.env.example`. En el checkout principal Next sigue en el 3000; en un worktree el arnés lo corre y lo pasa en el entorno, y la URL del portal en api-informes lo sigue.
-- renova365, después de la etapa 5: el ajuste del comando de specs relacionados en api. En client, medir cuánto tarda la suite completa de Karma antes de proponer `sharedPaths`.
+- renova365, después de la etapa 5: el ajuste del comando de specs relacionados en api, excluyendo las pruebas de integración que necesitan Postgres (`.pg.spec` y `.postgres.spec`), que hoy verify no corre: por ejemplo con `--testPathIgnorePatterns` en ese mismo comando. Después, mirar cuánto tarda verify en cambios reales y decidir el tope (D8). En client, medir cuánto tarda la suite completa de Karma antes de proponer `sharedPaths`.
 - renova365, cuando la persona quiera: proponer zonas de riesgo por carpeta para el cálculo de nómina. El manifiesto de api tiene 309 `riskPaths`, 11 con patrón; 73 son de nómina, casi todas de alcance por empresa, y ninguna cubre `calcular-liquidacion`, `incapacidad.calculator` ni `envio-documento-nomina`.
 - Fuera del arnés, para que la persona lo sepa: mientras el CI de un proyecto no corra y sus ramas no estén protegidas, que es el caso de renova365 hoy, la verificación del arnés solo existe en la máquina de quien la corrió.
 

@@ -220,6 +220,26 @@ test('complete --write: un manifiesto que init acaba de crear, todavía sin vers
   assert.equal(require('../scripts/lib/ajustes.js').load(dir).ajustes.length, 0, 'nada fuera del árbol');
 });
 
+// commands.relatedSpecs (2026-12-15, H24): un manifiesto de antes, con el test de jest que propone init,
+// recibe el comando de los specs relacionados; uno con otro runner, no.
+test('complete: propone commands.relatedSpecs a un workspace con el jest de init que no lo tiene', () => {
+  const dir = h.tmp('adopt-complete-rel');
+  h.repo(dir, { 'package.json': JSON.stringify({ devDependencies: { typescript: '5', jest: '30' } }), 'tsconfig.json': '{}', 'src/a.ts': 'x\n' });
+  const conventions = [{ id: 'propia', pattern: 'x', message: 'm' }];
+  const manifest = (test) => h.repoManifest('api', h.workspace({ name: 'api', commands: { typecheck: ['npx tsc --noEmit'], test }, conventions, riskPaths: ['src/x/**'] }));
+  h.write(dir, '.claude/harness.json', manifest('npx jest {specs} --runTestsByPath'));
+  let r = adopt(dir, ['complete']);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /^falta  \.claude\/harness\.json · api · relatedSpecs: "npx jest --findRelatedTests \{files\} --listTests"$/m);
+  r = adopt(dir, ['complete', '--only', 'relatedSpecs', '--write']);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const { commands } = JSON.parse(fs.readFileSync(path.join(dir, '.claude/harness.json'), 'utf8')).workspaces[0];
+  assert.deepEqual(commands, { typecheck: ['npx tsc --noEmit'], test: 'npx jest {specs} --runTestsByPath', relatedSpecs: 'npx jest --findRelatedTests {files} --listTests' });
+  assert.match(adopt(dir, ['complete', '--only', 'relatedSpecs']).stdout, /nada que completar/);
+  h.write(dir, '.claude/harness.json', manifest('node --test {specs}'));
+  assert.doesNotMatch(adopt(dir, ['complete']).stdout, /· relatedSpecs:/, 'otro runner: no se le propone el de jest');
+});
+
 // Desde la 0.9.0 un ajuste aprobado vive fuera del árbol (lib/ajustes.js): complete mira la
 // configuración efectiva, y lo que un ajuste guardado ya trae no le falta.
 test('complete: lo que un ajuste guardado ya trae no se propone', () => {

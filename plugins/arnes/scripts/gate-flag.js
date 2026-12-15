@@ -130,10 +130,12 @@ function rulesHash(files) {
   return h.digest('hex');
 }
 
+// relatedSpecs elige qué specs corren (2026-12-15, H24): cambiarlo vence la bandera. Sin él, JSON.stringify
+// lo omite y la huella queda como antes: las banderas de un manifiesto que no lo declara siguen vigentes.
 const GATE_KEYS = ['codeGlobs', 'lintGlobs', 'specPattern', 'sharedPaths', 'conventions', 'testBaseline', 'knownFailures'];
 const rulesOf = (project, ws) => {
   const c = ws.commands || {};
-  const read = { commands: { typecheck: c.typecheck, lint: c.lint, test: c.test, testAll: c.testAll, testJson: c.testJson } };
+  const read = { commands: { typecheck: c.typecheck, lint: c.lint, test: c.test, testAll: c.testAll, testJson: c.testJson, relatedSpecs: c.relatedSpecs } };
   for (const k of GATE_KEYS) read[k] = ws[k];
   return crypto.createHash('sha256').update(JSON.stringify(read)).digest('hex');
 };
@@ -328,7 +330,7 @@ function status(project) {
   return { root: posix(project.root), workspaces, worktrees };
 }
 
-module.exports = { stateOf, flagPath, writeFlag, checkFlag, eolOf, lastPath, writeLast, readLast, turnPath, readTurn, writeTurn, turnStart, takeOrigin, codeChangedSince, manifestsChanged, rulesHash, status };
+module.exports = { stateOf, flagPath, writeFlag, checkFlag, eolOf, lastPath, writeLast, readLast, turnPath, readTurn, writeTurn, turnStart, takeOrigin, codeChangedSince, manifestsChanged, rulesHash, rulesOf, status };
 
 function main() {
   let args;

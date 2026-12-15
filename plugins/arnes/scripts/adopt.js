@@ -45,7 +45,9 @@
 //                           si no declara ninguna, las entradas de forbidden que faltan (scripts con
 //                           --fix o --write y lo que toca una base), afterBuild si hay scripts de sync
 //                           lintGlobs si el workspace tiene lint sin acotar (el alcance de lint
-//                           del repo, lib/lint.js) y, en la composición, el contract de cada repo que no lo declara,
+//                           del repo, lib/lint.js), commands.relatedSpecs si su test es el jest que
+//                           init propone y no lo tiene (los specs que dependen de lo tocado) y, en la
+//                           composición, el contract de cada repo que no lo declara,
 //                           con los globs de su stack que sí tienen archivos. --write agrega solo eso,
 //                           sin tocar lo que ya está: a un manifiesto ya versionado se lo guarda fuera
 //                           del árbol, como un ajuste aprobado (lib/ajustes.js), y el archivo no cambia,
@@ -90,7 +92,7 @@ const { ownScript, MAX_CLAUDE_MD } = require('./adoption-check.js');
 const adopcion = require('./lib/adopcion.js');
 const { read: readTimeline, prepOpen } = require('./lib/timeline.js');
 
-const FIELDS = ['conventions', 'riskPaths', 'forbidden', 'afterBuild', 'contract', 'lintGlobs'];
+const FIELDS = ['conventions', 'riskPaths', 'forbidden', 'afterBuild', 'contract', 'lintGlobs', 'relatedSpecs'];
 const MARKETPLACE = 'agentic-harness';
 const MAIN = 'main';
 const PLUGINS = ['arnes', 'arnes-ui', 'arnes-mod'];
@@ -333,6 +335,12 @@ function gaps(project) {
     }
     if (ws.commands.lint && !ws.lintGlobs && want.lintGlobs) {
       out.push({ file: ws.manifest, where: ws.name, field: 'lintGlobs', value: want.lintGlobs, apply: (data) => void (at(data).lintGlobs = want.lintGlobs) });
+    }
+    // Los specs que dependen de lo tocado (2026-12-15, H24): solo si el test del workspace es del runner
+    // con que init lo propone (empieza como su testAll); a otro runner el comando no le sirve.
+    const rel = want.commands.relatedSpecs;
+    if (rel && !ws.commands.relatedSpecs && want.commands.testAll && String(ws.commands.test || '').startsWith(`${want.commands.testAll} `)) {
+      out.push({ file: ws.manifest, where: ws.name, field: 'relatedSpecs', value: rel, apply: (data) => void (at(data).commands.relatedSpecs = rel) });
     }
     if (!ws.afterBuild && want.afterBuild) {
       out.push({ file: ws.manifest, where: ws.name, field: 'afterBuild', value: want.afterBuild, apply: (data) => void (at(data).afterBuild = want.afterBuild) });

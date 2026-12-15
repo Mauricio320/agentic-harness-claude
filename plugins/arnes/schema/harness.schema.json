@@ -107,6 +107,7 @@
         "test": { "$ref": "#/$defs/command" },
         "testAll": { "$ref": "#/$defs/command" },
         "testJson": { "description": "Comando que corre los specs ({specs}) e imprime por stdout el contrato de resultados ($defs.testResultContract) en JSON, para runners que no vienen de serie.", "$ref": "#/$defs/command" },
+        "relatedSpecs": { "description": "Comando que recibe los tocados de código ({files}) e imprime por stdout, uno por línea, los specs que dependen de ellos, sin correrlos (jest: npx jest --findRelatedTests {files} --listTests). Se suman a los specs por nombre; vale solo una línea que sea un spec del workspace que existe y cumple specPattern, absoluta o relativa al workspace. Si falla, se pasa de dos minutos o no devuelve ninguno, quedan los de nombre y el gate lo dice; no es rojo.", "$ref": "#/$defs/command" },
         "build": { "$ref": "#/$defs/command" },
         "app": { "description": "Lo que levanta la app para probarla (build.js app). Sin él, el script start:dev, dev o start del package.json.", "$ref": "#/$defs/command" }
       }

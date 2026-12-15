@@ -18,6 +18,7 @@
 // lint (eslint con configuración, y su alcance en lintGlobs: los globs del script lint del package.json
 // o el include del tsconfig.json, lib/lint.js), test (jest, vitest, o Karma por el builder de test de angular.json,
 // con un --include por spec: npx ng test --watch=false --browsers=ChromeHeadless --include {specs}),
+// relatedSpecs con jest (npx jest --findRelatedTests {files} --listTests: los specs que dependen de lo tocado),
 // build, specPattern (formatos que
 // aparecen en git ls-files), forbidden (los scripts del package.json como se teclean con el gestor
 // del repo, npm run x, pnpm x o yarn x: los que reescriben archivos con --fix o --write, y los que
@@ -357,7 +358,11 @@ function detectRepo(dir) {
   } else if (deps.typescript && has('tsconfig.json')) commands.typecheck = ['npx tsc --noEmit'];
   if (deps.eslint && ESLINT_CONFIGS.some(has)) commands.lint = `npx eslint {files} --max-warnings=0${ESLINT_CONFIGS.filter((f) => f.startsWith('eslint.config.')).some(has) ? ' --no-warn-ignored' : ''}`;
   const scope = commands.lint ? lintScope(dir, pkg) : null;
-  if (deps.jest) Object.assign(commands, { test: 'npx jest {specs} --runTestsByPath --verbose', testAll: 'npx jest' });
+  // relatedSpecs (2026-12-15, H24, sesión fc8c2e3f): jest lista sin correr los specs que dependen de los
+  // tocados, uno por línea y con ruta absoluta; sin ninguno imprime una línea vacía, y un archivo que no
+  // existe lo ignora. Probado con jest 30.5.2, también dentro de .claude/worktrees/. A vitest no se le
+  // propone nada: no se comprobó su salida.
+  if (deps.jest) Object.assign(commands, { test: 'npx jest {specs} --runTestsByPath --verbose', testAll: 'npx jest', relatedSpecs: 'npx jest --findRelatedTests {files} --listTests' });
   else if (deps.vitest) Object.assign(commands, { test: 'npx vitest run {specs}', testAll: 'npx vitest run' });
   else if (karmaTarget(dir)) commands.test = 'npx ng test --watch=false --browsers=ChromeHeadless --include {specs}';
   else if (deps.karma && deps['@angular/core']) commands.test = 'npx ng test --watch=false --browsers=ChromeHeadless';

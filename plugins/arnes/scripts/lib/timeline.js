@@ -164,6 +164,17 @@ function redStreak(entries, ws) {
   return entries.slice(i + 1).filter((e) => e.stage === 'verify' && e.event === 'end' && (e.rojos || []).includes(ws)).length;
 }
 
+// Los specs que verify ya devolvió al test-writer en este plan (desde su último start), por quedar en
+// «pasa sin el cambio» en el paso en rojo: las notas «devuelto» del workspace. Un spec vuelve una sola
+// vez; a la segunda queda en el informe como sin demostrar. La cuenta la lleva el script, no la memoria
+// del modelo (2026-12-15, sesión fc8c2e3f). Iba por corrida de verify, y cada verify nuevo del mismo
+// plan (un retoque en otro archivo, el de ship) lo devolvía otra vez sin que nada suyo cambiara.
+// → Set de rutas de spec
+function devueltos(entries, ws) {
+  const i = entries.map((e) => e.stage === 'plan' && e.event === 'start').lastIndexOf(true);
+  return new Set(entries.slice(i + 1).filter((e) => e.stage === 'verify' && e.event === 'note' && e.result === 'devuelto' && e.ws === ws).map((e) => e.detail));
+}
+
 function prepInTurn(entries) {
   const i = entries.map((e) => e.stage === 'turno' && e.result === 'cerrado').lastIndexOf(true);
   return entries.slice(i + 1).some((e) => PREP.includes(e.stage) && (e.event === 'start' || e.event === 'end'));
@@ -312,7 +323,7 @@ function summary(root, { sessionStart = 0, since } = {}) {
   };
 }
 
-module.exports = { FILE, PREP, STAGES, RED_CAP, personYes, append, read, format, planState, deliveredAt, deliveredHeads, retouchable, prepOpen, stageOpen, redStreak, prepInTurn, tasks, corrida, summary };
+module.exports = { FILE, PREP, STAGES, RED_CAP, personYes, append, read, format, planState, deliveredAt, deliveredHeads, retouchable, prepOpen, stageOpen, redStreak, devueltos, prepInTurn, tasks, corrida, summary };
 
 function main() {
   let args;

@@ -145,6 +145,16 @@ test('los ejemplos del plan recorren el flujo: plan los escribe, dev y reviewer 
   assert.match(agent('reviewer'), /Un `✅` dice que seguiste el caso por el código, no que hay una línea parecida\./);
 });
 
+// 2026-12-15, etapa 5 (sesión fc8c2e3f): un borde que no tiene un caso de cada lado no está probado.
+test('los bordes: el test-writer prueba los dos lados de cada umbral, cada combinación y los estados, y el plan da un ejemplo de cada lado', () => {
+  const skill = (s) => fs.readFileSync(path.join(PLUGIN, 'skills', s, 'SKILL.md'), 'utf8');
+  const agent = (a) => fs.readFileSync(path.join(PLUGIN, 'agents', `${a}.md`), 'utf8');
+  assert.match(agent('test-writer'), /un umbral, un rango o una fecha de corte: dos casos por borde, el último valor de un lado y el primero del otro/);
+  assert.match(agent('test-writer'), /cada combinación de condiciones que da un resultado distinto: un caso/);
+  assert.match(agent('test-writer'), /algo con estados: cada paso permitido y al menos uno prohibido/);
+  assert.match(skill('plan'), /- `## Ejemplos`:.*Si un criterio tiene un umbral, un ejemplo de cada lado/);
+});
+
 test('lo que el modelo rodeaba queda dicho: el dev no escribe por el shell, un test afirma el resultado, un pedido distinto no es un ajuste y una regla no se cambia para cerrar un bloqueante', () => {
   const skill = (s) => fs.readFileSync(path.join(PLUGIN, 'skills', s, 'SKILL.md'), 'utf8');
   const agent = (a) => fs.readFileSync(path.join(PLUGIN, 'agents', `${a}.md`), 'utf8');

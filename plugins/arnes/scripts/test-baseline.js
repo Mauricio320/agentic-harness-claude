@@ -620,6 +620,7 @@ module.exports = {
   readBaseline,
   readKnown,
   trackedSpecs,
+  runTests,
   runAndRead,
   probeTests,
   captureBaseline,

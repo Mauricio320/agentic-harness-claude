@@ -9,6 +9,9 @@
 //          líneas por archivo), con los nuevos sin trackear que caen en codeGlobs enteros dentro del
 //          mismo bloque, numerados igual; uno que pasa de 400 líneas queda fuera y la nota lo nombra.
 //          El input entero no pasa de 250000 caracteres: si se corta, la nota dice qué quedó fuera.
+//          Por workspace, las líneas del paso en rojo (test-red.js, lib/rojo.js) si su resultado es
+//          del contenido de ahora: qué spec falla sin el cambio, cuál pasa igual y cuál no corrió en el
+//          base. El revisor lee esos primero (2026-12-15, H27, sesión fc8c2e3f: antes lo buscaba a ojo).
 //          Del proyecto, el plan si existe .tmp/harness/plan.md. Guarda en input.json la huella de
 //          los tocados de cada workspace, la misma de gate-flag, y el árbol revisado: un árbol de
 //          git escrito con un índice temporal, que no toca el índice, las ramas ni el disco.
@@ -68,6 +71,7 @@ const issues = require('./lib/issues.js');
 const { unconfirmed } = require('./lib/plan.js');
 const { probar } = require('./conventions.js');
 const agentes = require('./lib/agentes.js');
+const rojo = require('./lib/rojo.js');
 
 const MAX_DIFF_LINES = 400;
 // Un archivo que no es código y trae un diff enorme (un lockfile, un json de datos) va con su cabecera.
@@ -259,6 +263,7 @@ function section(project, ws, all, corr0) {
       ? corr.files.includes(f) ? `cambió desde la ronda ${corr.from}: va en el diff` : `sin cambios desde la ronda ${corr.from}`
       : inDiff(f) ? 'nuevo sin trackear: va entero en el diff' : untracked.has(f) ? 'nuevo sin trackear: léelo entero, no sale en el diff' : fresh.files.includes(f) ? 'nuevo' : 'modificado';
   const body = [diff.text, extra.text].filter(Boolean).join('\n');
+  const red = rojo.vigente(project, ws);
   const head = [
     `## Workspace ${ws.name}`,
     `Carpeta: ${ws.dir}`,
@@ -272,6 +277,7 @@ function section(project, ws, all, corr0) {
     ...files.map((f) => `- ${f} · ${tag(f)}`),
     ...(gone.files.some((f) => !notReviewed(f)) ? ['Borrados:', ...gone.files.filter((f) => !notReviewed(f)).map((f) => `- ${f}`)] : []),
     ...(corr ? [`Cambió desde la ronda ${corr.from} (${corr.files.length}):`, ...corr.files.map((f) => `- ${f}`)] : []),
+    ...(red ? ['Paso en rojo, los specs nuevos o cambiados corridos contra el código del base (lee primero los que pasan sin el cambio o no corrieron):', ...rojo.lineas(red)] : []),
     '',
   ];
   const tail = extra.out.length ? `\nQuedaron fuera del diff por pasar de ${MAX_DIFF_LINES} líneas o no poder leerse: ${extra.out.join(', ')}. Léelos enteros.` : '';

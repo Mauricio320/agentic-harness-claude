@@ -90,6 +90,7 @@ test('detecta los dos niveles: un manifiesto por repo adoptable y la composició
         lint: 'npx eslint {files} --max-warnings=0 --no-warn-ignored',
         test: 'npx jest {specs} --runTestsByPath --verbose',
         testAll: 'npx jest',
+        relatedSpecs: 'npx jest --findRelatedTests {files} --listTests',
         build: 'npm run build',
       },
       lintGlobs: ['src/**/*.ts'],

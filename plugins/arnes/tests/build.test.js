@@ -168,9 +168,42 @@ test('input del test-writer trae el código de cada archivo hasta el tope; el de
   assert.match(build(root, ['input', '--ws', 'front']).status === 0 && read(root, 'front-input.md'), /No hay CLAUDE\.md en el workspace\./);
 });
 
+// 2026-12-15, H25 (sesión fc8c2e3f): el arreglo típico cambia un archivo que ya tenía spec, y nadie
+// pedía un caso nuevo. La entrada lo trae aparte, con el diff contra el base y el spec que ya existe.
+test('input del test-writer con --cambiados: el código que cambió, con su diff contra el base y la ruta del spec que ya existe', () => {
+  const root = folder();
+  const api = path.join(root, 'api');
+  h.write(api, 'src/talleres/talleres.service.ts', 'export const cupo = (n) => n > 30;\n');
+  h.write(api, 'src/talleres/talleres.service.spec.ts', "it('cupo', () => {});\n");
+  h.write(api, 'src/largo.ts', Array.from({ length: 450 }, (_, i) => `const x${i} = ${i};`).join('\n') + '\n');
+  h.write(api, 'src/largo.spec.ts', "it('largo', () => {});\n");
+  const base = h.commitAll(api);
+  h.write(api, 'src/talleres/talleres.service.ts', 'export const cupo = (n) => n >= 30;\n');
+  h.write(api, 'src/largo.ts', Array.from({ length: 450 }, (_, i) => `const y${i} = ${i};`).join('\n') + '\n');
+  h.write(api, 'src/nuevo.ts', 'export const n = 1;\n');
+  h.commitAll(api, 'otro commit');
+  let r = build(root, ['input', '--ws', 'api', '--para', 'test-writer', '--base', base, '--files', 'src/nuevo.ts', '--cambiados', 'src/talleres/talleres.service.ts', '--cambiados', 'src/largo.ts']);
+  assert.equal(r.status, 0, r.stderr);
+  let md = read(root, 'api-test-writer-input.md');
+  assert.match(md, /## Archivos para spec\n\nspecPattern: \{dir\}\/\{name\}\.spec\.ts\n- src\/nuevo\.ts → src\/nuevo\.spec\.ts\n/);
+  assert.match(md, /## Código que cambió: agrega a su spec el caso que falla sin el cambio\n\nEstos archivos ya existían y ya tienen spec\. Agrega a ese spec el caso que falla sin el cambio y pasa con él; no lo reescribas ni ordenes los casos que tiene\. Si el cambio no cambia lo que el código hace \(un refactor, un renombre, un texto que ninguna prueba debe fijar\), no agregues nada y dilo en tu reporte: «sin caso nuevo: <por qué>»\.\n\nAl terminar, comprueba tu caso con `node "[^"]+\/test-red\.js" --ws api`: [^\n]+\n\n- src\/talleres\/talleres\.service\.ts → su spec: src\/talleres\/talleres\.service\.spec\.ts\n- src\/largo\.ts → su spec: src\/largo\.spec\.ts\n/);
+  assert.match(md, /### src\/talleres\/talleres\.service\.ts, contra el base\n\n````diff\n[\s\S]*\n-export const cupo = \(n\) => n > 30;\n\+export const cupo = \(n\) => n >= 30;\n````/, 'el diff contra el base que se pasó, aunque ya esté commiteado');
+  assert.match(md, /### src\/largo\.ts, contra el base\n\n````diff\n[\s\S]*\n… diff truncado en 400 líneas: lee el archivo entero\n````/, 'el mismo tope de líneas que el contenido');
+  assert.ok(md.indexOf('## El código de cada archivo') < md.indexOf('## Código que cambió'), 'el código de los nuevos va antes');
+  assert.doesNotMatch(md.slice(md.indexOf('## El código de cada archivo'), md.indexOf('## Código que cambió')), /talleres\.service\.ts/, 'el cambiado no va entero: va su diff');
+  assert.match(md, /#### .*tests\.md · paths \*\*\/\*\.spec\.ts · aplica a .*src\/talleres\/talleres\.service\.spec\.ts/, 'las reglas de su spec también');
+  assert.match(r.stdout, /^api: 3 archivo\(s\)/m);
+
+  r = build(root, ['input', '--ws', 'api', '--para', 'test-writer', '--base', base, '--cambiados', 'src/talleres/talleres.service.ts']);
+  assert.equal(r.status, 0, r.stderr);
+  md = read(root, 'api-test-writer-input.md');
+  assert.doesNotMatch(md, /## Archivos para spec|## El código de cada archivo/, 'solo cambiados: sin las secciones de los nuevos');
+  assert.match(md, /## Código que cambió/);
+});
+
 test('usos inválidos → 2', () => {
   const root = folder();
-  for (const args of [[], ['input'], ['otro', '--ws', 'api'], ['input', '--ws', 'nadie'], ['input', '--ws', 'api', '--para', 'x'], ['input', '--ws', 'api', '--para', 'test-writer'], ['input', '--ws', 'api', '--files', 'a.ts']]) {
+  for (const args of [[], ['input'], ['otro', '--ws', 'api'], ['input', '--ws', 'nadie'], ['input', '--ws', 'api', '--para', 'x'], ['input', '--ws', 'api', '--para', 'test-writer'], ['input', '--ws', 'api', '--files', 'a.ts'], ['input', '--ws', 'api', '--cambiados', 'a.ts'], ['input', '--ws', 'api', '--base', 'HEAD']]) {
     assert.equal(build(root, args).status, 2, args.join(' '));
   }
 });

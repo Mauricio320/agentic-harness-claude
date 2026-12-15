@@ -147,6 +147,26 @@ test('la huella de las reglas cambia cuando cambia un ajuste guardado', () => {
   assert.match(gate(dir, ['check', 'api']).stderr, /la configuración del arnés cambió desde la verificación/);
 });
 
+// commands.relatedSpecs elige qué specs corre el gate (2026-12-15, H24): cambiarlo vence la bandera. Un
+// manifiesto que no lo declara conserva la huella de antes, y sus banderas siguen vigentes.
+test('cambiar commands.relatedSpecs vence la bandera; no declararlo no cambia la huella', () => {
+  const ajustes = require('../scripts/lib/ajustes.js');
+  const { rulesOf } = require('../scripts/gate-flag.js');
+  const ws = { commands: { typecheck: ['tsc --noEmit'], test: 'npx jest {specs}' } };
+  const before = require('crypto').createHash('sha256').update(JSON.stringify({ commands: { typecheck: ['tsc --noEmit'], lint: undefined, test: 'npx jest {specs}', testAll: undefined, testJson: undefined } })).digest('hex');
+  assert.equal(rulesOf({}, ws), before, 'la huella de un workspace sin relatedSpecs es la de la 0.9.3');
+  const { dir } = repo();
+  const file = path.join(dir, '.claude', 'harness.json');
+  const base = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.equal(gate(dir, ['write', 'api', '--result', 'pass']).status, 0);
+  const despues = JSON.parse(JSON.stringify(base));
+  despues.workspaces[0].commands.relatedSpecs = 'npx jest --findRelatedTests {files} --listTests';
+  ajustes.record(dir, { detalle: 'relacionados', ops: ajustes.diff(base, despues) }, base);
+  const r = gate(dir, ['check', 'api']);
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /la configuración del arnés cambió desde la verificación/);
+});
+
 test('usos inválidos → 2', () => {
   const { dir } = repo();
   for (const args of [['write', 'api'], ['write', 'api', '--result', 'verde'], ['check'], ['borrar', 'api'], ['check', 'nadie']]) {

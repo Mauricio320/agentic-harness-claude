@@ -3,6 +3,7 @@
 // juntaba leyendo el manifiesto, el CLAUDE.md, las reglas y el plan entero, armado antes por un
 // script para que el agente lea un solo archivo y vaya al código.
 //   input --ws <ws> [--para dev|test-writer] [--integracion] [--contrato <archivo>] [--files <ruta>...]
+//         [--cambiados <ruta>...] [--base <ref>]
 //          escribe .tmp/harness/build/<ws>-input.md (o <ws>-test-writer-input.md) con:
 //          - la carpeta y los comandos del manifiesto, las riskPaths y los forbidden;
 //          - el comando de convenciones si el workspace las declara, para el dev y para el
@@ -12,6 +13,12 @@
 //          - para el test-writer, los archivos de --files, specPattern, la ruta del spec de cada uno y
 //            el contenido de cada archivo, hasta 400 líneas como el diff de review.js (uno más largo
 //            se nombra para leerlo aparte);
+//          - para el test-writer, con --cambiados, una sección aparte con el código que ya existía y
+//            cambió y cuyo spec ya existe y no se tocó: la ruta de ese spec, el diff de cada archivo
+//            contra --base (HEAD por defecto; verify pasa el suyo) con el mismo tope de líneas, y si el
+//            paso en rojo vigente dejó su spec en «pasa sin el cambio», esa línea. El test-writer agrega
+//            ahí el caso que falla sin el cambio, o dice «sin caso nuevo: <por qué>» (2026-12-15, H25,
+//            sesión fc8c2e3f: el arreglo típico cambia un archivo con spec y nadie pedía un caso nuevo);
 //          - para el dev, el CLAUDE.md del repo y el del workspace, sin frontmatter;
 //          - el contrato del back, textual, si el workspace consume uno (--contrato, o por defecto
 //            .tmp/harness/build/contrato.md);
@@ -83,6 +90,9 @@ const { envFiles, ngPort, NATIVE_PORTS } = require('./lib/puertos.js');
 const { equipar } = require('./worktree-carpeta.js');
 const ledger = require('./worktree-ledger.js');
 const agentes = require('./lib/agentes.js');
+const { candidates } = require('./test-select.js');
+const rojo = require('./lib/rojo.js');
+const { whyNot } = require('./test-red.js');
 const { AJUSTE_JS } = require('./lib/configuracion.js');
 
 const namesOf = (w) => [w.name, w.rel].filter((x) => x && x !== '.');
@@ -189,6 +199,46 @@ function contents(ws, files) {
   return out;
 }
 
+// El spec que ya existe de un archivo, según cualquiera de sus specPattern (test-select.js candidates).
+function existingSpec(ws, file) {
+  for (const p of list(ws.specPattern)) {
+    const hit = candidates(p, file).find((c) => fs.existsSync(path.join(ws.dir, c)));
+    if (hit) return hit;
+  }
+  return null;
+}
+
+// El código que cambió y ya tenía spec, para el test-writer: la ruta de su spec y su diff contra el
+// base, con el tope de líneas del contenido. Si el paso en rojo vigente dejó ese spec en «pasa sin el
+// cambio», va la línea: es la única vuelta que verify le da (lib/timeline.js devueltos).
+function changedSection(project, ws, files, base) {
+  const data = rojo.vigente(project, ws);
+  const rows = new Map(((data && data.files) || []).map((r) => [r.file, r]));
+  const out = [
+    '## Código que cambió: agrega a su spec el caso que falla sin el cambio',
+    '',
+    'Estos archivos ya existían y ya tienen spec. Agrega a ese spec el caso que falla sin el cambio y pasa con él; no lo reescribas ni ordenes los casos que tiene. Si el cambio no cambia lo que el código hace (un refactor, un renombre, un texto que ninguna prueba debe fijar), no agregues nada y dilo en tu reporte: «sin caso nuevo: <por qué>».',
+    // Una sola vuelta por archivo (2026-12-15): el test-writer comprueba su caso con el paso en rojo y lo
+    // corrige él, en vez de que verify lo lance otra vez. Donde el paso en rojo no corre, no se dice.
+    ...(whyNot(ws) ? [] : ['', `Al terminar, comprueba tu caso con \`node "${posix(__dirname)}/test-red.js" --ws ${ws.name}\`: si tu spec sale en «pasa sin el cambio», cámbialo una vez para que falle sin el cambio. Si sigue igual, dilo en tu reporte.`]),
+    '',
+  ];
+  for (const f of files) {
+    const row = rows.get(f);
+    out.push(`- ${f} → su spec: ${existingSpec(ws, f) || '(no se encontró)'}`);
+    if (row && row.state === rojo.ESTADOS.PASA) out.push(`  vuelve: el caso que agregaste pasa también sin el cambio (${row.spec}); cámbialo para que falle sin él, o di «sin caso nuevo: <por qué>»`);
+  }
+  out.push('');
+  for (const f of files) {
+    const d = git(ws.dir, ['diff', '--no-color', '--no-ext-diff', '--relative', base, '--', f]);
+    const ls = d.status === 0 ? d.stdout.replace(/\r\n/g, '\n').replace(/\n$/, '').split('\n') : [];
+    if (d.status !== 0) out.push(`### ${f}`, '', `No se pudo sacar su diff contra ${base}: ábrelo con Read.`, '');
+    else if (!ls.join('')) out.push(`### ${f}`, '', `Sin diff contra ${base}.`, '');
+    else out.push(`### ${f}, contra el base`, '', '````diff', ...(ls.length > MAX_DIFF_LINES ? [...ls.slice(0, MAX_DIFF_LINES), `… diff truncado en ${MAX_DIFF_LINES} líneas: lee el archivo entero`] : ls), '````', '');
+  }
+  return out;
+}
+
 // El CLAUDE.md del repo y el del workspace, sin frontmatter: Claude Code solo lo carga en el agente
 // cuando este lee un archivo de esa carpeta, y el dev lo necesita antes de escribir.
 function claudeMd(ws) {
@@ -200,7 +250,7 @@ function claudeMd(ws) {
 // Una línea del plan que pide pruebas de integración.
 const INTEGRATION = /integraci[oó]n|\bIT\b|\be2e\b|end-to-end/i;
 
-function input(project, wsName, { para = 'dev', contrato, files, integracion = false } = {}) {
+function input(project, wsName, { para = 'dev', contrato, files, cambiados = [], base = 'HEAD', integracion = false } = {}) {
   const [ws] = selectWorkspaces(project, [wsName]);
   if (!ws.adoptable) die(`build: ${ws.name} no es adoptable (sin manifiesto propio)`);
   const planFile = path.join(harnessDir(project), 'plan.md');
@@ -208,8 +258,8 @@ function input(project, wsName, { para = 'dev', contrato, files, integracion = f
   const tests = para === 'test-writer';
   const detail = plannedDetail(project, ws, plan);
   const targets = tests ? list(files) : detail.files;
-  const specs = tests ? targets.map((f) => specOf(ws, f)).filter(Boolean) : [];
-  const rl = rulesBlock(ws, [...targets, ...specs]);
+  const specs = tests ? [...targets.map((f) => specOf(ws, f)), ...cambiados.map((f) => existingSpec(ws, f))].filter(Boolean) : [];
+  const rl = rulesBlock(ws, [...targets, ...cambiados, ...specs]);
   const c = ws.commands;
   const scripts = posix(__dirname);
   const consumes = ws.contract && ws.contract.consumes;
@@ -233,12 +283,13 @@ function input(project, wsName, { para = 'dev', contrato, files, integracion = f
     '',
   ];
   if (tests) {
-    out.push(`## Archivos para spec`, '', `specPattern: ${list(ws.specPattern).join(', ') || 'no declarado'}`, ...targets.map((f, i) => `- ${f} → ${specs[i] || '(sin specPattern)'}`), '');
+    if (targets.length) out.push(`## Archivos para spec`, '', `specPattern: ${list(ws.specPattern).join(', ') || 'no declarado'}`, ...targets.map((f) => `- ${f} → ${specOf(ws, f) || '(sin specPattern)'}`), '');
     if (integracion) {
       const asked = plan.split(/\r?\n/).filter((l) => INTEGRATION.test(l)).map((l) => l.trim());
       out.push('## Pruebas de integración', '', 'El plan pide pruebas de integración para estos archivos, no specs unitarios. Escríbelas como las de integración que ya tiene el repo (búscalas por su nombre: *IT.java, *.it.spec.*, *.e2e-spec.*, test/integration/…), en su carpeta y con su forma. Si el repo no tiene ninguna, dilo en el reporte y no inventes la infraestructura.', '', ...(asked.length ? ['Lo que dice el plan:', ...asked.map((l) => `> ${l}`)] : []), '');
     }
-    out.push('## El código de cada archivo', '', ...contents(ws, targets));
+    if (targets.length) out.push('## El código de cada archivo', '', ...contents(ws, targets));
+    if (cambiados.length) out.push(...changedSection(project, ws, cambiados, base));
   } else {
     out.push('## CLAUDE.md del workspace', '', ...claudeMd(ws));
     out.push('## Archivos previstos en el plan', '', ...(targets.length ? targets.map((f) => `- ${f}`) : ['- el plan no los lista']), '');
@@ -258,7 +309,7 @@ function input(project, wsName, { para = 'dev', contrato, files, integracion = f
   if (consumes && !contract) process.stderr.write(`aviso: ${ws.name} consume un contrato y no hay ${posix(contractFile)}\n`);
   const regen = regenerates(ws, targets);
   if (regen.length) console.log(`aviso: ${ws.name} tiene las dependencias enlazadas del checkout principal, y el plan toca ${regen.join(', ')}, que las regenera: regenerarlas aquí pisaría las del principal. Propón instalarlas adentro antes de construir (build.js deps --ws ${ws.name} --write)`);
-  console.log(`${ws.name}: ${targets.length} archivo(s), ${rl.lines.filter((l) => l.startsWith('#### ')).length} regla(s) que aplican${rl.omitted.length ? `, ${rl.omitted.length} omitida(s) por el tope` : ''}`);
+  console.log(`${ws.name}: ${targets.length + cambiados.length} archivo(s), ${rl.lines.filter((l) => l.startsWith('#### ')).length} regla(s) que aplican${rl.omitted.length ? `, ${rl.omitted.length} omitida(s) por el tope` : ''}`);
   if (!tests && detail.ambiguous.length) console.log(`aviso: el plan nombra ${detail.ambiguous.join(', ')} sin el repo delante, y está en más de un repo o en ninguno; no se lo asigno a ${ws.name}. Corrige el plan con el prefijo de cada repo en "## Archivos previstos" antes de construir`);
   console.log(`entrada: ${file}`);
   // El dev con las preferencias de la persona (lib/agentes.js, 2026-12-14): hasta la 0.9.1 ningún
@@ -507,7 +558,7 @@ function main() {
   try {
     args = parseArgs({
       allowPositionals: true,
-      options: { ws: { type: 'string' }, para: { type: 'string' }, integracion: { type: 'boolean' }, contrato: { type: 'string' }, files: { type: 'string', multiple: true }, write: { type: 'boolean' }, dry: { type: 'boolean' }, result: { type: 'string' }, worktree: { type: 'string' }, help: { type: 'boolean', short: 'h' } },
+      options: { ws: { type: 'string' }, para: { type: 'string' }, integracion: { type: 'boolean' }, contrato: { type: 'string' }, files: { type: 'string', multiple: true }, cambiados: { type: 'string', multiple: true }, base: { type: 'string' }, write: { type: 'boolean' }, dry: { type: 'boolean' }, result: { type: 'string' }, worktree: { type: 'string' }, help: { type: 'boolean', short: 'h' } },
     });
   } catch (e) {
     die(`build: ${e.message}`);
@@ -516,7 +567,7 @@ function main() {
   if (o.help) help(__filename);
   const [mode, ...rest] = args.positionals;
   const files = [...list(o.files), ...rest];
-  const usage = 'uso: build.js input --ws <ws> [--para dev|test-writer] [--integracion] [--contrato <archivo>] [--files <ruta>...] | end --ws <ws> [--result ok|parcial|fail] [--worktree <ruta>] | after --ws <ws> | deps --ws <ws> [--write] | app --ws <ws> [--dry] | app stop [--ws <ws>]';
+  const usage = 'uso: build.js input --ws <ws> [--para dev|test-writer] [--integracion] [--contrato <archivo>] [--files <ruta>...] [--cambiados <ruta>...] [--base <ref>] | end --ws <ws> [--result ok|parcial|fail] [--worktree <ruta>] | after --ws <ws> | deps --ws <ws> [--write] | app --ws <ws> [--dry] | app stop [--ws <ws>]';
   if (mode === 'app' && rest[0] === 'stop') {
     if (rest.length > 1 || list(o.files).length || o.para || o.contrato || o.write || o.dry) die(usage);
     process.exit(stop(requireProject(), o.ws));
@@ -526,6 +577,7 @@ function main() {
     process.exit(app(requireProject(), o.ws, o.dry));
   }
   if (o.dry) die(usage);
+  if ((list(o.cambiados).length || o.base) && (mode !== 'input' || o.para !== 'test-writer')) die('build: --cambiados y --base solo van con input --para test-writer');
   if (mode === 'deps') {
     if (!o.ws || o.para || o.contrato || files.length) die(usage);
     process.exit(deps(requireProject(), o.ws, o.write));
@@ -541,10 +593,10 @@ function main() {
   if (o.worktree) die(usage);
   if (o.result) die(usage);
   if (mode !== 'input' || !o.ws || (o.para && !['dev', 'test-writer'].includes(o.para))) die(usage);
-  if (o.para === 'test-writer' && !files.length) die('build: --para test-writer necesita --files con los archivos para spec');
+  if (o.para === 'test-writer' && !files.length && !list(o.cambiados).length) die('build: --para test-writer necesita --files con los archivos para spec, o --cambiados con el código que cambió');
   if (o.para !== 'test-writer' && files.length) die('build: --files solo va con --para test-writer');
   if (o.integracion && o.para !== 'test-writer') die('build: --integracion solo va con --para test-writer');
-  process.exit(input(requireProject(), o.ws, { para: o.para, contrato: o.contrato, files, integracion: o.integracion }));
+  process.exit(input(requireProject(), o.ws, { para: o.para, contrato: o.contrato, files, cambiados: list(o.cambiados), base: o.base || 'HEAD', integracion: o.integracion }));
 }
 
 if (require.main === module) main();

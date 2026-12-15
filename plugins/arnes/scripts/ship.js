@@ -50,7 +50,12 @@
 //           misma regla del guard para un git commit); deja en el informe el log --stat; comprueba lo
 //           commiteado (committed) y, salvo con --solo-commit o con el merge local, arma el título y el
 //           cuerpo de cada MR (zona de riesgo, qué cambia, criterios y prueba manual del plan, verify con
-//           la frase, la revisión y los enlaces a los otros repos) y dice la pregunta del push
+//           la frase y la línea de pruebas, la revisión y los enlaces a los otros repos) y dice la
+//           pregunta del push, con una línea «pruebas: …» por repo antes: cuántos archivos cambiados
+//           tienen una prueba que falla sin el cambio y cuáles quedaron sin demostrar, con su porqué
+//           (lib/rojo.js, el resultado del paso en rojo solo si es del contenido que verificó la bandera,
+//           medido contra HEAD y no contra el base de un merge; sin uno así, o si el paso no pudo medir
+//           por algo del repo, no dice nada). No frena: es la decisión D3 del 2026-12-15
 //   deliver --push
 //           con una respuesta de la persona después del commit (la nota "respuesta" de
 //           UserPromptSubmit): push de cada repo, nunca --force; abre cada MR con glab o gh si están
@@ -108,6 +113,7 @@ const { readPlan, section, slugOf, unconfirmed, DEV } = require('./lib/plan.js')
 const { estado } = require('./lib/ejemplos.js');
 const { plan: publication, publish, devolver, podar } = require('./lib/ajustes-git.js');
 const ajustes = require('./lib/ajustes.js');
+const rojo = require('./lib/rojo.js');
 
 // La configuración del proyecto (lib/configuracion.js) no entra al commit de un issue salvo que esté
 // versionada en el repo y la persona haya aprobado su ajuste en esta entrega (ajuste.js aprueba).
@@ -292,6 +298,23 @@ function ejemplosDe(project, wss) {
     }
   }));
   return estado(project, readPlan(project) || '', since);
+}
+
+// La línea «pruebas: …» de un workspace que se entrega, o null (paso 5.4 de la etapa 5, 2026-12-15, sesión
+// fc8c2e3f). El resultado del paso en rojo cuenta solo si su huella es la de la bandera: después del commit
+// el contenido de ahora ya es otro, pero la bandera es la de lo commiteado (committed lo comprobó). Uno de
+// otro contenido, o ninguno, no dice nada: no se inventa. Tampoco uno medido contra el base de un merge,
+// que habla del trabajo de otros, ni uno que no midió (lib/rojo.js, 2026-12-15). Con varios repos, la
+// línea lleva el nombre.
+function pruebasDe(project, ws, many = false) {
+  let flag = null;
+  try {
+    flag = JSON.parse(fs.readFileSync(flagPath(project, ws), 'utf8'));
+  } catch {
+    return null;
+  }
+  const line = rojo.paraLaPersona(rojo.deLaBandera(rojo.leer(project, ws), flag));
+  return line && many ? line.replace(/^pruebas:/, `pruebas en ${ws.name}:`) : line;
 }
 
 function check(project) {
@@ -861,6 +884,10 @@ function deliverCommit(project, say) {
   for (const [name, list] of Object.entries(d.risk || {}).filter(([, l]) => push && l.length)) say(`aviso: ${name} toca zonas de riesgo (${list.join(', ')}) y la entrega va sin MR: ${RISK}, y el sí de la persona es esa revisión`);
   for (const l of unconfirmed(readPlan(project))) say(`aviso: el dev decidió algo que el plan no decía y nadie confirmó: ${l.replace(DEV, '').trim()}`);
   for (const l of (d.sinRevisor ? {} : readJsonFile(path.join(harnessDir(project), 'review.json')) || {}).defectos || []) say(`aviso: la revisión vio un posible defecto de lógica, que no bloquea: ${l}`);
+  for (const name of done) {
+    const l = pruebasDe(project, project.workspaces.find((w) => w.name === name), done.length > 1);
+    if (l) say(l);
+  }
   const config = 'con la configuración aprobada que viaja en el commit';
   say(pushQuestion(project, mergeMode(project) === 'push' ? (publicado.length ? `, ${config} (lo de arriba)` : '') : publicado.length ? ` (lo de arriba, ${config})` : ' (lo de arriba)'));
   return 0;
@@ -879,6 +906,8 @@ function mrBodies(project, d, msgs, links) {
     const mr = m.mr || {};
     const risk = (d.risk || {})[name] || [];
     const others = Object.entries(links).filter(([n]) => n !== name).map(([n, l]) => `- ${n}: ${l}`);
+    const ws = project.workspaces.find((w) => w.name === name);
+    const pruebas = ws && pruebasDe(project, ws);
     out[name] = {
       title: String(mr.titulo || m.asunto || name).trim(),
       body: [
@@ -891,6 +920,7 @@ function mrBodies(project, d, msgs, links) {
         '',
         '## Verificación',
         'Verificado por el arnés: typecheck, convenciones, lint y tests de lo tocado contra la línea base. Verde significa que cumple convenciones y compila/testea; nunca que sea correcto en el negocio.',
+        ...(pruebas ? [pruebas] : []),
         '',
         '## Revisión',
         d.sinRevisor ? 'Sin revisión del arnés: es un cambio del carril corto (un repo, pocos archivos y ninguna zona de riesgo), verificado igual.' : `Revisión del arnés sin bloqueantes${rv.round ? ` (ronda ${rv.round}, ${rv.mode || 'completa'})` : ''}.`,

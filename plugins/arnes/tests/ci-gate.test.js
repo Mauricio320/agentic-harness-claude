@@ -148,6 +148,25 @@ test('sharedPaths tocado corre testAll', () => {
   assert.equal(ran(dir), 'TODO');
 });
 
+// commands.relatedSpecs (2026-12-15, H24): corren también los specs que dependen de lo tocado, y la
+// sección de tests lo dice en una línea; un comando que falla no pone rojo.
+test('relatedSpecs suma los specs que dependen de lo tocado; si falla, corren los de nombre y se dice', () => {
+  const rel = "node -e \"console.log('src/usa-a.spec.js')\" {files}";
+  const { dir } = repo({ commands: { typecheck: ['tsc --noEmit'], test: 'node tools/tests.js {specs}', relatedSpecs: rel } });
+  h.write(dir, 'src/usa-a.spec.js', 'ok\n');
+  const head = h.commitAll(dir, 'un spec que usa a.js y no se llama como él');
+  fs.appendFileSync(path.join(dir, 'src/a.js'), 'b\n');
+  let r = gate(dir, ['--base', head]);
+  assert.equal(r.status, 0, r.stdout);
+  assert.match(r.stdout, /tests\s+ok · 2 spec\(s\)\n\s+specs relacionados: 1 más que los de nombre/);
+  assert.equal(ran(dir), 'src/a.spec.js\nsrc/usa-a.spec.js');
+  const falla = repo({ commands: { typecheck: ['tsc --noEmit'], test: 'node tools/tests.js {specs}', relatedSpecs: 'node -e "process.exit(4)" {files}' } });
+  fs.appendFileSync(path.join(falla.dir, 'src/a.js'), 'b\n');
+  r = gate(falla.dir, ['--base', falla.head]);
+  assert.equal(r.status, 0, r.stdout);
+  assert.match(r.stdout, /tests\s+ok · 1 spec\(s\)\n\s+specs relacionados: el comando falló \(exit 4\); quedan los de nombre/);
+});
+
 test('sin cambios de código no corre nada y es VERDE', () => {
   const { dir, head } = repo();
   fs.appendFileSync(path.join(dir, 'README.md'), 'doc\n');

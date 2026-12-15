@@ -82,6 +82,33 @@ test('input deja al reviewer lo que no saca sin Bash: HEAD, tocados, borrados, r
   assert.equal(h.git(dir, 'ls-tree', '-r', '--name-only', inp.workspaces.api.tree).includes('src/viejo.ts'), false, 'el árbol revisado no lleva los borrados');
 });
 
+// Paso 5.5 de la etapa 5 (2026-12-15, H27, sesión fc8c2e3f): el revisor buscaba a ojo un test que pasaría
+// sin el cambio. Ahora la entrada le dice cuáles pasan en el base, medido por el paso en rojo.
+test('input: por workspace, las líneas del paso en rojo si son del contenido de ahora; de otro contenido o sin resultado, no', () => {
+  const { loadProject, selectWorkspaces } = require('../scripts/lib/manifest.js');
+  const { stateOf } = require('../scripts/lib/huella.js');
+  const dir = changed();
+  const project = loadProject(dir);
+  const [ws] = selectWorkspaces(project, ['api']);
+  const head = h.git(dir, 'rev-parse', 'HEAD');
+  const s = stateOf(project, ws, head);
+  h.write(dir, '.tmp/harness/gate/api-rojo.json', JSON.stringify({
+    version: 1, at: new Date().toISOString(), ws: 'api', base: head, head: s.head, touchedHash: s.touchedHash, contentHash: s.contentHash, ran: true, runner: 'jest', timeoutMs: 300000, ms: 1200,
+    files: [{ file: 'src/a.ts', spec: 'src/a.spec.ts', state: 'pasa sin el cambio' }],
+    specs: [{ spec: 'src/a.spec.ts', state: 'pasa sin el cambio', failed: [] }, { spec: 'src/b.spec.ts', state: 'no corrió en el base', failed: [] }],
+  }));
+  assert.equal(review(dir, ['input']).status, 0);
+  let md = fs.readFileSync(harness(dir, 'review', 'input.md'), 'utf8');
+  assert.match(md, new RegExp(`Borrados:\\n- src/viejo\\.ts\\nPaso en rojo, los specs nuevos o cambiados corridos contra el código del base \\(lee primero los que pasan sin el cambio o no corrieron\\):\\npaso en rojo · base ${head.slice(0, 10)} · 2 spec\\(s\\) corridos en una copia del base en 1,2 s\\n {2}src/a\\.ts · pasa sin el cambio: src/a\\.spec\\.ts pasa también en el base\\n {2}spec src/b\\.spec\\.ts · no corrió en el base: no llegó a correr ahí \\(usa algo que el base no tiene\\); no se sabe\\n`));
+  fs.writeFileSync(path.join(dir, 'src/a.ts'), 'const a = 3;\n');
+  assert.equal(review(dir, ['input']).status, 0);
+  md = fs.readFileSync(harness(dir, 'review', 'input.md'), 'utf8');
+  assert.doesNotMatch(md, /paso en rojo/i, 'de otro contenido: no va');
+  fs.rmSync(harness(dir, 'gate', 'api-rojo.json'));
+  assert.equal(review(dir, ['input']).status, 0);
+  assert.doesNotMatch(fs.readFileSync(harness(dir, 'review', 'input.md'), 'utf8'), /paso en rojo/i, 'sin resultado: no va');
+});
+
 test('input: la configuración bajo .claude/ no entra a la revisión, ni en los tocados ni en el diff', () => {
   const dir = changed();
   fs.appendFileSync(path.join(dir, '.claude/harness.json'), '\n');

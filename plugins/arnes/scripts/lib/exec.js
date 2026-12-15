@@ -88,18 +88,21 @@ function runExpanded(cmd, cwd, lists) {
 
 // Como sh, con tope de tiempo. Al vencer mata el árbol de procesos entero, no solo el shell: en
 // Windows el cmd.exe que abre shell: true no muere con sus hijos (taskkill /T), y en el resto el hijo
-// nace en su propio grupo de procesos (detached) y se mata el grupo. → Promise { status, out, timedOut }
+// nace en su propio grupo de procesos (detached) y se mata el grupo. → Promise { status, out, stdout, timedOut }
+// stdout va también aparte: test-select lee de él solo las rutas que imprime commands.relatedSpecs, sin
+// el ruido que npx deja en stderr (2026-12-15).
 function runTimed(cmd, cwd, timeoutMs, env) {
   return new Promise((resolve) => {
     const win = process.platform === 'win32';
     let out = '';
+    let stdout = '';
     let done = false;
     const p = spawn(cmd, { cwd, shell: true, windowsHide: true, detached: !win, env: env || process.env });
     const finish = (status, timedOut) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
-      resolve({ status, out, timedOut });
+      resolve({ status, out, stdout, timedOut });
     };
     const timer = setTimeout(() => {
       try {
@@ -110,7 +113,10 @@ function runTimed(cmd, cwd, timeoutMs, env) {
       }
       finish(-1, true);
     }, timeoutMs);
-    p.stdout.on('data', (d) => (out += d));
+    p.stdout.on('data', (d) => {
+      out += d;
+      stdout += d;
+    });
     p.stderr.on('data', (d) => (out += d));
     p.on('error', (e) => {
       out += `${e.message}\n`;

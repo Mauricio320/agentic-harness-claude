@@ -16,6 +16,13 @@ const run = (dir, script, args, extra) => h.run(script, args, { cwd: dir, env: e
 const person = (dir, text = 'sí a todo') => h.hook('prompt-context', { hook_event_name: 'UserPromptSubmit', prompt: text, cwd: dir });
 const events = (dir) => tl.read(dir).filter((e) => e.stage !== 'turno' && e.result !== 'frase').map((e) => `${e.event} ${e.stage}${e.ws ? ` ${e.ws}` : ''}${e.result ? ` ${e.result}` : ''}`);
 const tareas = (out) => JSON.parse(/^tareas: (.+)$/m.exec(out)[1]);
+// Desde la 0.10.0 (2026-12-15, H25) la primera pasada de verify pide el test-writer también para el código
+// que cambió con su spec sin tocar (src/a.ts y su src/a.spec.ts en estos repos): la skill lo lanza y vuelve
+// con --tras-tests. Aquí el test-writer no agrega nada, como en un retoque que ninguna prueba debe fijar.
+const verified = (dir, extra) => {
+  const r = run(dir, 'verify.js', ['run'], extra);
+  return r.status === 3 ? run(dir, 'verify.js', ['run', '--tras-tests'], extra) : r;
+};
 
 const MANIFEST = (over = {}, extra = {}) =>
   h.manifestJson({
@@ -236,16 +243,17 @@ test('verify.js run: sin spec se detiene para el test-writer; con --tras-tests c
   h.write(dir, 'src/b.ts', 'nuevo\n');
   let r = run(dir, 'verify.js', ['run']);
   assert.equal(r.status, 3, r.stdout + r.stderr);
-  assert.match(r.stdout, /^test-writer: api · 1 archivo\(s\) sin spec \(src\/b\.ts\) · carpeta \S+ · entrada \S+\/build\/api-test-writer-input\.md$/m);
+  assert.match(r.stdout, /^test-writer: api · 1 archivo\(s\) sin spec \(src\/b\.ts\) · 1 archivo\(s\) que cambiaron con su spec sin tocar \(src\/a\.ts\) · carpeta \S+ · entrada \S+\/build\/api-test-writer-input\.md$/m);
   assert.ok(fs.existsSync(path.join(dir, '.tmp', 'harness', 'build', 'api-test-writer-input.md')));
   r = run(dir, 'verify.js', ['run', '--tras-tests']);
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.match(r.stdout, /^== api \(\.\)$/m, 'la sección de ci-gate, que lee arnes-ui');
-  assert.match(r.stdout, /^api: VERDE · bandera escrita · sin spec: src\/b\.ts$/m);
+  assert.match(r.stdout, /^api: VERDE · bandera escrita · 0 de 1 archivo cambiado tiene una prueba que falla sin el cambio · sin spec: src\/b\.ts$/m);
+  assert.match(r.stdout, /^ {2}src\/a\.ts · sin prueba nueva: su spec src\/a\.spec\.ts no cambió$/m, 'el paso en rojo, después del verde');
   const file = /^informe: (\S+)$/m.exec(r.stdout)[1];
   assert.match(fs.readFileSync(file, 'utf8'), /^## api\n\n```\n== api \(\.\)[\s\S]*Sin spec después del test-writer: src\/b\.ts/m);
   assert.equal(run(dir, 'gate-flag.js', ['check', 'api']).status, 0, 'la bandera quedó vigente');
-  assert.deepEqual(events(dir).slice(-2), ['start verify', 'end verify ok']);
+  assert.deepEqual(events(dir).slice(-3), ['start verify', 'note verify api test-writer', 'end verify ok'], 'la nota dice qué cambiados ya se le pidieron al test-writer');
   r = run(dir, 'verify.js', ['run']);
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.match(r.stdout, /^api: VERDE · bandera vigente, no se corrió de nuevo$/m, 'el mismo contenido verde no se vuelve a correr, ni pide el test-writer');
@@ -303,7 +311,7 @@ test('verify.js run con un spec renombrado: verde, la base pasa al nombre nuevo 
 test('review.js round prepara la ronda y anota su inicio; round --marca toma los bloqueantes del reporte, marca y deja el informe', () => {
   const { dir } = approved();
   fs.appendFileSync(path.join(dir, 'src/a.ts'), 'b\n');
-  assert.equal(run(dir, 'verify.js', ['run']).status, 0);
+  assert.equal(verified(dir).status, 0);
   let r = run(dir, 'review.js', ['round']);
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.match(r.stdout, /^ronda 1 de 3 · completa$/m);
@@ -318,7 +326,7 @@ test('review.js round prepara la ronda y anota su inicio; round --marca toma los
   assert.match(fs.readFileSync(/^informe: (\S+)$/m.exec(r.stdout)[1], 'utf8'), /^# Revisión · ronda 1 de 3, completa\n\n### Hallazgos[\s\S]*BLOQUEANTES: 1/);
   assert.equal(events(dir).pop(), 'end review fail');
   fs.appendFileSync(path.join(dir, 'src/a.ts'), 'c\n');
-  assert.equal(run(dir, 'verify.js', ['run']).status, 0);
+  assert.equal(verified(dir).status, 0);
   r = run(dir, 'review.js', ['round']);
   assert.match(r.stdout, /^ronda 2 de 3 · acotada/m);
   assert.match(r.stdout, /con model "sonnet"/);
@@ -365,7 +373,7 @@ test('con las preferencias de la persona, build, verify y review dicen con qué 
   h.write(dir, '.tmp/harness/review/report.md', '### Hallazgos por archivo\n\n#### src/a.ts\nBLOQUEANTE [línea 2] · §3 · sobra\n\nBLOQUEANTES: 1\n');
   assert.equal(run(dir, 'review.js', ['round', '--marca']).status, 0);
   fs.appendFileSync(path.join(dir, 'src/a.ts'), 'c\n');
-  assert.equal(run(dir, 'verify.js', ['run']).status, 0);
+  assert.equal(verified(dir).status, 0);
   r = run(dir, 'review.js', ['round'], prefs);
   assert.match(r.stdout, /^ronda 2 de 3 · acotada/m);
   assert.match(r.stdout, /^siguiente: lanza arnes:reviewer una vez, sin model \(va en opus\), con el prompt: /m, 'la ronda acotada con los mismos de la definición va sin model ni effort');
@@ -374,11 +382,52 @@ test('con las preferencias de la persona, build, verify y review dicen con qué 
 function shippable() {
   const c = approved();
   fs.appendFileSync(path.join(c.dir, 'src/a.ts'), 'b\n');
-  assert.equal(run(c.dir, 'verify.js', ['run']).status, 0);
+  assert.equal(verified(c.dir).status, 0);
   assert.equal(run(c.dir, 'review.js', ['round']).status, 0);
   assert.equal(run(c.dir, 'review.js', ['round', '--marca', '--limpio']).status, 0);
   return c;
 }
+
+// Paso 5.4 de la etapa 5 (2026-12-15, decisión D3): lo que no se pudo demostrar no frena, pero se ve antes
+// de subir. La línea sale del resultado del paso en rojo solo si es del contenido que verificó la bandera.
+test('la entrega dice cuántos archivos cambiados tienen una prueba que falla sin el cambio, en la pregunta del push y en el MR; un resultado viejo o ninguno no dice nada', () => {
+  const { dir } = shippable();
+  const prep = run(dir, 'ship.js', ['deliver']);
+  assert.equal(prep.status, 0, prep.stdout + prep.stderr);
+  h.write(dir, '.tmp/harness/ship/mensajes.json', JSON.stringify({ api: { asunto: 'feat: cobros', mr: { titulo: 'Cobros', descripcion: 'Agrega los cobros.' } } }));
+  const r = run(dir, 'ship.js', ['deliver', '--commit']);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /^pruebas: 0 de 1 archivo cambiado tiene una prueba que falla sin el cambio; sin demostrar: src\/a\.ts · nadie le agregó una prueba\n(.*\n)*siguiente: pregunta a la persona/m, 'después del commit, antes de la pregunta del push');
+  const informe = fs.readFileSync(/^informe: (\S+)$/m.exec(prep.stdout)[1], 'utf8');
+  assert.match(informe, /## Verificación\nVerificado por el arnés: [^\n]*\npruebas: 0 de 1 archivo cambiado tiene una prueba que falla sin el cambio; sin demostrar: src\/a\.ts · nadie le agregó una prueba\n/, 'y en el cuerpo del MR');
+
+  // Con datos de varios archivos, y cada caso de vigencia, sobre el cuerpo del MR.
+  const { mrBodies } = require('../scripts/ship.js');
+  const { loadProject } = require('../scripts/lib/manifest.js');
+  const file = path.join(dir, '.tmp', 'harness', 'gate', 'api-rojo.json');
+  const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const body = () => mrBodies(loadProject(dir), { order: ['api'], risk: {} }, { api: { asunto: 'x' } }, {}).api.body;
+  const rows = [['src/a.ts', 'demostrado'], ['src/b.ts', 'demostrado'], ['src/c.ts', 'demostrado'], ['src/d.ts', 'pasa sin el cambio']].map(([f, state]) => ({ file: f, spec: f.replace('.ts', '.spec.ts'), state }));
+  fs.writeFileSync(file, JSON.stringify({ ...saved, files: [...rows, { file: 'src/e.ts', spec: 'src/e.spec.ts', state: 'sin prueba nueva', porque: 'solo cambia un texto' }] }));
+  assert.match(body(), /^pruebas: 3 de 5 archivos cambiados tienen una prueba que falla sin el cambio; sin demostrar: src\/d\.ts · su prueba pasa también sin el cambio; src\/e\.ts · solo cambia un texto$/m);
+  // Un repo que no puede medir (karma, sin adaptador) no lo repite en cada MR (2026-12-15): lo dice verify.
+  fs.writeFileSync(file, JSON.stringify({ ...saved, ran: false, reason: 'no se corre con karma', files: [], specs: [] }));
+  assert.doesNotMatch(body(), /^pruebas:/m, 'el porqué es del repo, no de este cambio');
+  // Medido contra el base de un merge (sync, integrar un worktree): son los archivos de otros (2026-12-15).
+  const flagFile = path.join(dir, '.tmp', 'harness', 'gate', 'api.json');
+  const flag = JSON.parse(fs.readFileSync(flagFile, 'utf8'));
+  const merge = 'a'.repeat(40); // el primer padre de un merge: cualquier commit que no es el head de la bandera
+  fs.writeFileSync(flagFile, JSON.stringify({ ...flag, base: merge }));
+  fs.writeFileSync(file, JSON.stringify({ ...saved, base: merge, files: rows }));
+  assert.doesNotMatch(body(), /^pruebas:/m, 'medido contra un merge: no va a la entrega');
+  fs.writeFileSync(flagFile, JSON.stringify(flag));
+  fs.writeFileSync(file, JSON.stringify({ ...saved, ran: false, reason: 'no corre, todo el código tocado es nuevo; contra el base sus specs no compilan y ese rojo no demuestra nada', files: [], specs: [] }));
+  assert.doesNotMatch(body(), /^pruebas:/m, 'todo nuevo: no hay nada que demostrar');
+  fs.writeFileSync(file, JSON.stringify({ ...saved, contentHash: 'otro', files: rows }));
+  assert.doesNotMatch(body(), /^pruebas:/m, 'de otro contenido que el verificado: no cuenta');
+  fs.rmSync(file);
+  assert.doesNotMatch(body(), /^pruebas:/m, 'sin resultado no inventa nada');
+});
 
 test('ship.js deliver: comprueba, deja la rama y el stage; --commit commitea con su mensaje; --push sube solo con el sí de la persona', () => {
   const { dir, bare } = shippable();
@@ -429,7 +478,7 @@ test('entrega push: con targetBranch, el sí sube a esa rama como avance directo
   const push = { integration: { branchPrefix: 'feature/', merge: 'push', targetBranch: 'feature/base-main' } };
   const { dir, bare } = approved({}, push);
   const ready = () => {
-    assert.equal(run(dir, 'verify.js', ['run']).status, 0);
+    assert.equal(verified(dir).status, 0);
     assert.equal(run(dir, 'review.js', ['round']).status, 0);
     assert.equal(run(dir, 'review.js', ['round', '--marca', '--limpio']).status, 0);
   };
@@ -516,7 +565,7 @@ test('un retoque después de entregar: edita sin plan nuevo, la revisión va aco
   const edit = h.hook('plan-guard', { hook_event_name: 'PreToolUse', tool_name: 'Edit', tool_input: { file_path: path.join(dir, 'src/a.ts') }, cwd: dir });
   assert.equal(edit.out, null, `retoque de lo entregado: ${JSON.stringify(edit.out)}`);
   fs.appendFileSync(path.join(dir, 'src/a.ts'), 'color\n');
-  assert.equal(run(dir, 'verify.js', ['run']).status, 0);
+  assert.equal(verified(dir).status, 0);
   let r = run(dir, 'review.js', ['round']);
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.match(r.stdout, /^ronda 2 de 3 · acotada/m, 'el commit llevó lo revisado: solo se revisa el retoque');
@@ -545,7 +594,7 @@ test('deliver --commit rechaza un mensajes.json escrito para un commit anterior'
   const first = h.git(dir, 'rev-parse', 'HEAD');
   const retoque = (text) => {
     fs.appendFileSync(path.join(dir, 'src/a.ts'), `${text}\n`);
-    assert.equal(run(dir, 'verify.js', ['run']).status, 0);
+    assert.equal(verified(dir).status, 0);
     assert.equal(run(dir, 'review.js', ['round']).status, 0);
     assert.equal(run(dir, 'review.js', ['round', '--marca', '--limpio']).status, 0);
     assert.equal(run(dir, 'ship.js', ['deliver']).status, 0);
@@ -584,7 +633,7 @@ test('una corrección pedida en la pregunta del push se hace en la misma entrega
   fs.appendFileSync(path.join(dir, 'src/a.ts'), 'c\n');
   r = run(dir, 'ship.js', ['deliver']);
   assert.match(r.stdout, /^resultado: FALTA RESOLVER\n  verificar api\n  revisar$/m);
-  assert.equal(run(dir, 'verify.js', ['run']).status, 0);
+  assert.equal(verified(dir).status, 0);
   assert.equal(run(dir, 'review.js', ['round']).status, 0);
   assert.equal(run(dir, 'review.js', ['round', '--marca', '--limpio']).status, 0);
   assert.equal(run(dir, 'ship.js', ['deliver']).status, 0);
@@ -630,7 +679,7 @@ test('ship.js deliver: lo que falta lo dice y para; un archivo cambiado después
   assert.equal(r.status, 1, r.stdout);
   assert.match(r.stdout, /^resultado: FALTA RESOLVER\n  verificar api\n  revisar$/m);
   assert.match(r.stdout, /^siguiente: resuelve cada línea de FALTA RESOLVER/m);
-  assert.equal(run(dir, 'verify.js', ['run']).status, 0);
+  assert.equal(verified(dir).status, 0);
   assert.equal(run(dir, 'review.js', ['round']).status, 0);
   assert.equal(run(dir, 'review.js', ['round', '--marca', '--limpio']).status, 0);
   r = run(dir, 'ship.js', ['deliver']);
@@ -742,7 +791,7 @@ test('una carpeta entre los tocados no rompe la huella de la bandera', () => {
   const { dir } = approved();
   fs.appendFileSync(path.join(dir, 'src/a.ts'), 'b\n');
   h.repo(path.join(dir, 'anidado'), { 'x.txt': 'x\n' });
-  const r = run(dir, 'verify.js', ['run']);
+  const r = verified(dir);
   assert.doesNotMatch(r.stdout + r.stderr, /EISDIR/);
   assert.match(r.stdout, /^api: VERDE · bandera escrita/m);
   assert.equal(run(dir, 'gate-flag.js', ['check', 'api']).status, 0);

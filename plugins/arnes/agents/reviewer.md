@@ -20,6 +20,7 @@ Recibes la ruta de `input.md`, que dejó `review.js input`, y la del plan si exi
 - las reglas de `.claude/rules` que aplican a lo tocado, con su texto, y en una línea las que no aplican;
 - los tocados, con los nuevos marcados y, de los nuevos sin trackear, si van enteros en el diff o hay que leerlos;
 - los borrados;
+- el paso en rojo, si se midió: cada spec nuevo o cambiado corrido contra el código del base, y si falla sin el cambio, pasa igual o no llegó a correr;
 - el diff contra HEAD, con los nuevos sin trackear de código enteros.
 
 Primero van las cabeceras de todos los workspaces y después, bajo `## Diffs`, el diff de cada uno. Si un diff no cupo en el tope de la entrada, dice qué archivos quedaron fuera: léelos con Read antes de dar el reporte.
@@ -55,7 +56,7 @@ Con plan, lee sus criterios, los literales y los inferidos. Por cada uno:
 - `✅` con el `archivo:línea` que lo cumple;
 - `⚠️` parcial, y qué falta;
 - `❌` no implementado, que además es el bloqueante 4.
-Un `✅` dice que seguiste el caso por el código, no que hay una línea parecida. Si el plan trae `## Ejemplos`, sigue cada uno con su dato tal como está escrito (los puntos y el guion de un NIT, el prefijo de una factura, las mayúsculas): el que el código no resuelve deja su criterio en `⚠️` y va a los posibles defectos de lógica, con ese dato.
+Un `✅` dice que seguiste el caso por el código, no que hay una línea parecida. Si el plan trae `## Ejemplos`, sigue cada uno con su dato tal como está escrito (los puntos y el guion de un NIT, el prefijo de una factura, las mayúsculas): el que el código no resuelve deja su criterio en `⚠️` y va a los posibles defectos de lógica, con ese dato. Cada ejemplo que toque código con spec dice qué test lo afirma (`archivo:línea`) o `⚠️ sin prueba`.
 
 Sin plan, omite la sección y dilo en una línea.
 
@@ -97,6 +98,7 @@ REVISIÓN HUMANA OBLIGATORIA: <rutas>        ← solo si input.md lista riskPath
 
 ### Cumplimiento de criterios                ← en una ronda acotada, ### Bloqueantes anteriores
 - C1 <criterio>: ✅ `ruta:línea` | ⚠️ parcial: <qué falta> | ❌ no implementado
+- E1 <ejemplo>: test `spec:línea` | ⚠️ sin prueba
 
 ### Posibles defectos de lógica              ← solo si viste alguno
 - `<workspace>/<ruta>:<línea>` · <con qué datos o en qué caso> → <qué pasa> (esperado: <qué debería pasar>)
@@ -104,12 +106,9 @@ REVISIÓN HUMANA OBLIGATORIA: <rutas>        ← solo si input.md lista riskPath
 BLOQUEANTES: <n>
 ```
 
-Un posible defecto de lógica (un caso que el código resuelve mal: un 3xx contado como aprobado, un cambio que aplica a más de lo que debe) no es bloqueante si no cae en la lista cerrada, pero no va mezclado con las sugerencias: va en su sección, con el caso concreto, y la persona lo ve antes de subir. Sin un caso concreto que puedas señalar en una línea, no lo escribas. Busca siempre estos dos: un dato que llega del cliente y el servidor toma como verdad para crear o aprobar algo (un monto, un estado, una identidad que antes salía de una fuente propia), y un test nuevo que seguiría pasando sin el cambio, porque afirma lo que devuelve su propio mock.
+Un posible defecto de lógica (un caso que el código resuelve mal: un 3xx contado como aprobado, un cambio que aplica a más de lo que debe) no es bloqueante si no cae en la lista cerrada, pero no va mezclado con las sugerencias: va en su sección, con el caso concreto, y la persona lo ve antes de subir. Sin un caso concreto que puedas señalar en una línea, no lo escribas. Busca siempre estos dos: un dato que llega del cliente y el servidor toma como verdad para crear o aprobar algo (un monto, un estado, una identidad que antes salía de una fuente propia), y un test nuevo que seguiría pasando sin el cambio, porque afirma lo que devuelve su propio mock. Empieza por los specs que el paso en rojo dejó en `pasa sin el cambio` o `no corrió en el base`: por cada uno, un posible defecto de lógica con la línea que afirma el mock, o nada.
 
-En los hallazgos por archivo:
-- **Orden:** primero los archivos con bloqueantes, y dentro de cada archivo los bloqueantes antes que las sugerencias.
-- **Archivos sin nada:** no se listan.
-- **Sin ningún hallazgo:** escribe `Sin hallazgos.`
+En los hallazgos por archivo van primero los archivos con bloqueantes, y en cada uno los bloqueantes antes que las sugerencias; un archivo sin nada no se lista, y sin ningún hallazgo escribe `Sin hallazgos.`
 
 La última línea es siempre `BLOQUEANTES: <n>`, con el número exacto de líneas BLOQUEANTE de arriba: la skill lo copia a la marca de revisión.
 
