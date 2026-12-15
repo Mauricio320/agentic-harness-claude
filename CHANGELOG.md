@@ -2,6 +2,20 @@
 
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). Versionado semver: un tag `vX.Y.Z` cubre `arnes`, `arnes-ui` y `arnes-mod`.
 
+## [0.10.1] - 2026-12-15
+
+`arnes-ui` lo enciende cada persona. La persona dejó de usar el mod del reloj y el costo, lo apagó para sí y lo seguía teniendo encendido en cada worktree: el `settings.json` versionado del proyecto lo traía en `true`, el ajuste del proyecto le gana al del usuario, y el `settings.local.json` donde lo había apagado no viaja al worktree.
+
+### Cambiado
+- `adopt.js folder-settings`, que corre init, ya no escribe `arnes-ui` en el `enabledPlugins` del proyecto: deja `arnes` y `arnes-mod`. Quien quiera la banda y el panel lo instala para su usuario con `claude plugin install arnes-ui@agentic-harness`, y así le vale también en sus worktrees.
+
+### Corregido
+- `folder-settings` volvía a poner en `true` un plugin que el proyecto había dejado en `false`. Ahora solo agrega el que falta.
+
+### Notas
+- Un proyecto ya adoptado conserva la entrada de `arnes-ui` en su `.claude/settings.json` hasta que alguien la quite: esta versión no toca ese archivo.
+- Sin `arnes-ui` la timeline trae la duración de cada etapa y no su costo. El mod no se retira: sigue en el marketplace para cuando haga falta medir.
+
 ## [0.10.0] - 2026-12-15
 
 El verde dice algo de las pruebas. La persona revisó qué garantiza el arnés y concluyó: «el arnés cumple pero no garantiza en pruebas, eso debemos de ajustar en gran medida» (fc8c2e3f). Verify corría solo el spec que se llama como el archivo tocado, un archivo que ya tenía spec no recibía una prueba nueva, y nadie comprobaba que una prueba nueva fallara sin el cambio. Nada de esta versión pone la verificación en rojo ni le pregunta nada a la persona: mide, corrige una vez y deja lo que falte a la vista. El plan está en `docs/CAMBIOS-AUDITORIA-0.8.11.md`, etapa 5.

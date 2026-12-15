@@ -51,7 +51,7 @@ claude plugin install arnes-mod@agentic-harness
 
 El primer comando añade el marketplace `agentic-harness` fijado a ese tag (scope `user`) e instala `arnes`. Los otros dos son opcionales e independientes; `arnes-mod` declara `arnes` como dependencia. `arnes-ui` se ve solo en la terminal: no en el chat de la extensión de VS Code ni en el de Claude Desktop, y en los dos sirve la terminal integrada.
 
-Para fijar la versión en un proyecto, en el `.claude/settings.json` de su repo de carpeta (abajo), o en el del repo si es de un solo repo. En una carpeta lo escribe `adopt.js folder-settings`, con los tres plugins y fijado a `main`, donde se publica cada versión (`--ref vX.Y.Z` para un tag):
+Para fijar la versión en un proyecto, en el `.claude/settings.json` de su repo de carpeta (abajo), o en el del repo si es de un solo repo. En una carpeta lo escribe `adopt.js folder-settings`, con `arnes` y `arnes-mod` y fijado a `main`, donde se publica cada versión (`--ref vX.Y.Z` para un tag). `arnes-ui` no va en ese archivo: el ajuste del proyecto le gana al de la persona, así que lo instala para su usuario quien lo quiera, con el comando de arriba:
 
 ```json
 {
@@ -60,7 +60,7 @@ Para fijar la versión en un proyecto, en el `.claude/settings.json` de su repo 
       "source": { "source": "git", "url": "https://github.com/Mauricio320/agentic-harness-claude.git", "ref": "vX.Y.Z" }
     }
   },
-  "enabledPlugins": { "arnes@agentic-harness": true, "arnes-ui@agentic-harness": true, "arnes-mod@agentic-harness": true }
+  "enabledPlugins": { "arnes@agentic-harness": true, "arnes-mod@agentic-harness": true }
 }
 ```
 
@@ -185,5 +185,6 @@ CLI y arnés se suben juntos, nunca uno solo. La versión del CLI probada vive e
 | v0.9.3 | 2.1.316 en el CI y 2.1.329 en local (`validate` y tests) | 24 | Lo chico sin trabas: el carril corto mide solo lo commiteado después de la última entrega; un plan nuevo empieza su revisión en la ronda 1; `verify --base` no falla en una carpeta de varios repos; ship rechaza un mensaje de commit viejo; el guard de `.env` deja pasar lo que no lee ningún secreto y cierra varias formas que sí lo leían; los motivos dicen qué hacer |
 | v0.9.4 | 2.1.316 en el CI y 2.1.329 en local (`validate` y tests) | 24 | Varias sesiones a la vez: en un worktree que abrió la app de escritorio, la rama de cada repo pasa al nombre del pedido al aprobar el plan; el protocolo dice que al lanzar otra sesión no se le pide worktree; un repo traído después que otro deja de apuntar al puerto del checkout principal, y el puerto de `ng serve` se corre también ahí |
 | v0.10.0 | 2.1.316 en el CI y 2.1.329 en local (`validate` y tests) | 24 | El verde dice algo de las pruebas: verify corre también los specs que dependen de lo tocado, si el manifiesto declara `commands.relatedSpecs`; el paso en rojo corre los specs nuevos o cambiados contra el código anterior y dice cuáles fallan sin el cambio; un archivo que cambia con su spec viejo va al test-writer; la pregunta del push y el MR dicen cuántos archivos tienen una prueba que falla sin el cambio; nada de esto pone rojo |
+| v0.10.1 | 2.1.316 en el CI y 2.1.329 en local (`validate` y tests) | 24 | `arnes-ui` lo enciende cada persona: init ya no lo escribe en el `settings.json` del proyecto, donde le ganaba al ajuste de quien lo apagó, y no vuelve a encender un plugin que el proyecto dejó en `false` |
 
 La última versión probada es la 2.1.316. Desde la 2.1.309, `claude` no se abre dentro de otra sesión de Claude Code: se niega si ve `CLAUDECODE` en el entorno ("Claude Code cannot be launched inside another Claude Code session"). Para correr `claude -p` desde una sesión, como en las pruebas de punta a punta, se lanza sin las variables que lo atan a ella (`CLAUDECODE`, el socket de mensajes y los ids de sesión), como si se abriera desde una terminal.
