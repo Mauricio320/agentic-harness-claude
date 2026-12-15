@@ -2,6 +2,25 @@
 
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). Versionado semver: un tag `vX.Y.Z` cubre `arnes`, `arnes-ui` y `arnes-mod`.
 
+## [0.9.3] - 2026-12-14
+
+Lo chico sin trabas. Sale de la misma auditoría de diciembre: lo que quedó de la 0.8.10, que trajo el carril corto y el retoque, y las negativas falsas del guard de `.env`. El plan está en `docs/CAMBIOS-AUDITORIA-0.8.11.md`, etapa 3.
+
+### Corregido
+- El carril corto mide solo lo commiteado después de la última entrega de ese worktree. Un plan corto de tres archivos se salía por la zona de riesgo que la rama traía del pedido anterior, entregado y sin fusionar (316146f7). La entrega anota el commit en que quedó cada repo; si ese commit ya no es ancestro, cuenta todo.
+- Un plan nuevo empieza su revisión en la ronda 1 completa. Heredaba la cuenta del plan anterior del mismo worktree y entraba como «ronda 3 de 3, acotada» (4dd25ee1).
+- `verify --base <commit>` en una carpeta de varios repos ya no falla con «bad object»: el repo donde ese commit no existe se verifica contra su `HEAD`, y lo dice.
+- ship rechaza un `mensajes.json` escrito para un commit anterior y manda a escribirlo de nuevo. Un retoque después de una entrega salía con el mensaje del pedido anterior (316146f7).
+- El guard de `.env` deja pasar lo que no lee ningún secreto: el patrón de un `grep`, el valor de `--exclude`, los argumentos de `echo`, listar o comprobar un nombre (`ls`, `test -f`, `find -name`) y un bucle que solo lista. Eran 14 negativas en sesiones reales.
+- El mismo guard cierra formas que sí leían un `.env` y pasaban desde antes: una sustitución de comando dentro de una asignación (`c=$(cat .env)`), una variable que guarda el nombre (`f=.env; cat "$f"`), un here-string que escondía las líneas siguientes, `git show HEAD:.env`, `curl -F f=@.env` y los globs `.e*`.
+- Los motivos dicen qué hacer. «El plan ya se entregó» nombra el carril corto, que se aprueba solo; eran 5 ediciones negadas en retoques. Un worktree con commits que no están en ninguna rama dice que se les ponga una, con el comando. Cuando `build.js app` no sabe levantar la app, manda a proponer `commands.app`, que desde la 0.9.0 queda para todas las sesiones.
+
+### Notas
+- Las entregas hechas antes de esta versión no tienen anotado su commit: para ellas el carril corto cuenta todo, como hasta ahora, hasta la primera entrega nueva.
+- Comprobado y sin cambiar: al subir con MR, ship borra el plan, los informes, los reportes de la revisión, las fotos de typecheck y los logs de la app. Quedan la línea de tiempo, la marca de revisión, la bandera, la evidencia de los ejemplos y el registro del pedido. Qué se conserva lo decide la persona.
+- Quedan abiertos en el guard de `.env`, desde antes: una búsqueda recursiva que lee todo sin nombrar el archivo, lo que lo carga sin nombrarlo (`node -r dotenv/config`, `docker compose config`) y `git stash show -p`.
+- Una línea que nombra un `.env` y además corre un comando con una variable o con `xargs` se niega aunque no lo lea. Es conservador a propósito.
+
 ## [0.9.2] - 2026-12-14
 
 Agentes a gusto de cada quien. La pidió la persona: «un archivo de configuración donde tenga los agentes que se usan, el modelo y el esfuerzo; con eso cada quien lo coloca a su gusto». Hasta ahora el modelo y el esfuerzo de cada agente estaban fijos dentro del plugin, y quien quisiera otros tenía que editar la copia instalada y los perdía al actualizar. El plan está en `docs/CAMBIOS-AUDITORIA-0.8.11.md`, etapa 6.
