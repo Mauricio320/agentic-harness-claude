@@ -62,3 +62,29 @@ test('la bandera se escribe con ese base y sigue vigente mientras el merge no ca
   assert.equal(h.run('gate-flag.js', ['write', 'api', '--result', 'pass', '--base', 'no-existe'], { cwd: dir }).status, 2);
   assert.equal(h.run('gate-flag.js', ['check', 'api', '--base', 'HEAD'], { cwd: dir }).status, 2);
 });
+
+// 2026-12-14, H18 (d9cade80, c97beca0): en una carpeta de varios repos la skill pasa el primer padre del merge
+// de un repo, y en los demás ese commit no existe: git respondía «bad object» y verify no corría.
+test('verify --base en una carpeta de dos repos: donde el commit no existe, verifica contra HEAD y lo dice', () => {
+  const root = h.tmp('vm-carpeta');
+  const ws = (name) => h.repoManifest(name, h.workspace({ name, commands: { typecheck: ['tsc --noEmit'] } }));
+  for (const name of ['api', 'front']) h.repo(path.join(root, name), { '.gitignore': '.tmp/\n', '.claude/harness.json': ws(name), 'src/a.ts': 'a\n' });
+  h.write(root, '.claude/harness.json', h.manifestJson({ version: 1, name: 'carpeta', repos: [{ path: 'api' }, { path: 'front' }] }));
+  h.write(root, '.gitignore', '.tmp/\n');
+  const api = path.join(root, 'api');
+  h.git(api, 'switch', '-q', '-c', 'tarea');
+  h.write(api, 'src/b.ts', 'b\n');
+  h.commitAll(api, 'trabajo de la tarea');
+  h.git(api, 'switch', '-q', 'main');
+  h.git(api, 'merge', '-q', '--no-ff', '--no-edit', 'tarea');
+  const parent = h.git(api, 'rev-parse', 'HEAD^1');
+  h.write(path.join(root, 'front'), 'src/a.ts', 'a2\n');
+  const r = h.run('verify.js', ['run', '--base', parent, '--tras-tests'], { cwd: root, env });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, new RegExp(`^front: el base ${parent.slice(0, 10)} no existe en este repo; lo verifico contra HEAD$`, 'm'));
+  assert.match(r.stdout, /^api: VERDE · bandera escrita$/m);
+  assert.match(r.stdout, /^front: VERDE · bandera escrita$/m);
+  const flag = (name) => JSON.parse(fs.readFileSync(path.join(root, '.tmp', 'harness', 'gate', `${name}.json`), 'utf8'));
+  assert.equal(flag('api').base, parent);
+  assert.equal(flag('front').base || 'HEAD', 'HEAD');
+});

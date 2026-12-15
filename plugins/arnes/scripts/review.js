@@ -351,6 +351,10 @@ function roundOf(project, now, full) {
   const prev = readJson(reviewFile(project));
   const first = { round: 1, mode: 'completa' };
   if (full || !prev || !(prev.blockers >= 0) || !Number.isInteger(prev.round)) return first;
+  // Una marca anterior al último start de plan es del plan anterior del mismo worktree (2026-12-14, H16:
+  // en 4dd25ee1 el segundo plan entró como «ronda 3 de 3, acotada», con el modelo barato).
+  const planAt = readTimeline(project.root).filter((e) => e.stage === 'plan' && e.event === 'start').map((e) => Date.parse(e.at) || 0).pop();
+  if (planAt && Date.parse(prev.at) < planAt) return first;
   const names = Object.keys(now);
   const before = (n) => (prev.workspaces || {})[n];
   if (names.some((n) => before(n) && before(n).head !== now[n].head && !committedReviewed(now[n].ws, before(n), now[n].head))) return first;

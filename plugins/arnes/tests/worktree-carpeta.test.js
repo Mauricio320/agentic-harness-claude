@@ -203,6 +203,28 @@ test('un repo traído en HEAD suelto con commits que no están en ninguna rama n
   assert.ok(fs.existsSync(path.join(root, 'api', 'node_modules', 'paquete', 'centinela.js')));
 });
 
+// 2026-12-14 (etapa 2, paso 3.10): el motivo mandaba a commitear con /arnes:ship --solo-commit commits que ya
+// estaban commiteados; lo que les falta es una rama. Con la rama que dice el motivo, salir pasa.
+test('ExitWorktree con commits sueltos en un repo traído: el motivo dice cómo ponerles una rama, y con ella salir pasa', () => {
+  const root = folder();
+  const wt = h.nativeWorktree(root, 'talleres');
+  start(wt);
+  const api = path.join(wt, 'api');
+  h.git(api, 'checkout', '-q', '--detach');
+  h.write(api, 'src/suelto.ts', 'suelto\n');
+  const commit = h.commitAll(api, 'feat: suelto');
+  let r = exit(wt);
+  assert.equal(r.out.hookSpecificOutput.permissionDecision, 'deny');
+  const why = r.out.hookSpecificOutput.permissionDecisionReason;
+  assert.match(why, /^arnes: no borro este worktree: api tiene commits que no están en ninguna rama, y se perderían\. Ponles una rama con git -C "[^"]+\/api" switch -c feature\/talleres-suelto y sal otra vez, o sal con action "keep"\.$/);
+  assert.doesNotMatch(why, /solo-commit/, 'ya están commiteados');
+  const [, dir, name] = /git -C "([^"]+)" switch -c (\S+)/.exec(why);
+  h.git(dir, 'switch', '-q', '-c', name);
+  r = exit(wt);
+  assert.equal(r.out, null, JSON.stringify(r.out));
+  assert.equal(head(path.join(root, 'api'), 'feature/talleres-suelto'), commit, 'los commits quedan en su rama, en el repo');
+});
+
 // Borra el worktree de carpeta por fuera del arnés, como Claude Code desde la 2.1.205: primero los
 // enlaces de adentro, sin seguirlos, y después git worktree remove --force. Sin quitar antes los
 // enlaces, git para Windows sigue las junctions y vacía el node_modules del checkout principal.

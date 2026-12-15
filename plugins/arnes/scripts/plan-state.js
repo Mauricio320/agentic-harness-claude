@@ -77,7 +77,7 @@ const { parseArgs } = require('util');
 const { requireProject, loadProject, harnessDir, planConfig, posix } = require('./lib/manifest.js');
 const { matchAny } = require('./lib/glob.js');
 const { planOwner, fromEnv } = require('./lib/sesiones.js');
-const { append, read, planState, tasks, personYes } = require('./lib/timeline.js');
+const { append, read, planState, tasks, personYes, deliveredHeads } = require('./lib/timeline.js');
 const { readPlan, section, mentionAt, planPath, slugOf, itemFile } = require('./lib/plan.js');
 const { git, lines, help, die } = require('./lib/exec.js');
 const branch = require('./issue-branch.js');
@@ -169,9 +169,11 @@ async function start(project, detail, checkout) {
   append(project.root, { event: 'start', stage: 'plan', detail, session: fromEnv().session || undefined });
   console.log(`proyecto: ${project.name} · ${project.kind === 'folder' ? 'carpeta' : 'repo'} · raíz ${posix(project.root)}`);
   for (const ws of project.workspaces) console.log(workspaceLine(ws));
-  // Lo que la rama ya trae commiteado sin llegar a su destino también cuenta como zona de riesgo.
+  // Lo que la rama ya trae commiteado sin llegar a su destino también cuenta como zona de riesgo; tras una
+  // entrega de este worktree, solo lo posterior, que la anterior ya fue en su MR (2026-12-14, H15: la línea
+  // llevaba a listar en el plan nuevo las zonas del pedido anterior, y lo sacaba del carril corto).
   for (const ws of project.workspaces.filter((w) => w.adoptable)) {
-    const risk = ahead(ws, project).filter((f) => matchAny(ws.riskPaths, f));
+    const risk = ahead(ws, project, deliveredHeads(before)).filter((f) => matchAny(ws.riskPaths, f));
     if (risk.length) console.log(`- ${ws.name}: la rama ya trae commiteadas zonas de riesgo que no llegaron a su destino (${risk.slice(0, 5).join(', ')}${risk.length > 5 ? ', …' : ''}); van en «## Zonas de riesgo» del plan`);
   }
   const prev = readPlan(project);

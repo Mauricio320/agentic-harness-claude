@@ -92,6 +92,10 @@ const exists = (p) => {
   }
 };
 
+// A los commits de un HEAD suelto les falta una rama, no un commit: el motivo da el comando, como
+// hooks/worktree-remove.js para un repo traído (2026-12-14).
+const looseWhy = (dir, branch) => `${rescate.LOOSE}: ponles una rama con git -C "${posix(dir)}" switch -c ${branch || 'issue'}-suelto`;
+
 // ¿La sesión está dentro de esa carpeta? Entonces no se borra desde aquí: se sale con ExitWorktree.
 const here = (p) => key(process.cwd()) === key(p) || inside(process.cwd(), p);
 
@@ -161,7 +165,7 @@ function plan(project, r, conCambios = false) {
       items.push(ahead.length
         ? { what: 'carpeta', label: `${posix(s.path)} (rama ${e.branch})`, at: s.path, why: `tiene ${ahead.length} commit(s) sin integrar en ${e.target}` }
         : exists(s.path) && rescate.loose(s.path)
-          ? { what: 'carpeta', label: `${posix(s.path)} (rama ${e.branch})`, at: s.path, why: rescate.LOOSE }
+          ? { what: 'carpeta', label: `${posix(s.path)} (rama ${e.branch})`, at: s.path, why: looseWhy(s.path, e.branch) }
           : { what: 'carpeta', label: `${posix(s.path)} (rama ${e.branch})`, at: s.path, action: 'se borra con su rama', run: () => ledger.close(main, slug) });
     } else if (ws && refExists(ws.gitRoot, `refs/heads/${s.branch}`)) {
       const target = (e && e.target) || mergeTargets(ws.gitRoot, ws.defaultBranch).branch;
@@ -192,7 +196,7 @@ function plan(project, r, conCambios = false) {
     else if (lockWhy(lock)) items.push({ what: 'carpeta', label: posix(w.path), at, why: lockWhy(lock) });
     else if (tenant(project, r)) items.push({ what: 'carpeta', label: posix(w.path), at, why: `lo usa también ${tenant(project, r).slug}, que ${tenant(project, r).state === 'subido' ? 'espera su MR' : 'sigue en curso'}`, shared: true });
     else if (own.length) items.push({ what: 'carpeta', label: posix(w.path), at, why: `tiene cambios sin commitear (${own.slice(0, 3).join(', ')})` });
-    else if (head) items.push({ what: 'carpeta', label: posix(w.path), at, why: rescate.LOOSE });
+    else if (head) items.push({ what: 'carpeta', label: posix(w.path), at, why: looseWhy(w.path, w.branch) });
     else if (kept.length && !conCambios) items.push({ what: 'carpeta', label: posix(w.path), at, why: `${lost}; se borra solo si dices que esos cambios se pierden`, dirty: true });
     else items.push({ what: 'carpeta', label: posix(w.path), at, action: `${kept.length ? `se borra, y se pierde lo que ${lost.replace(/ tiene /g, ' tenía ')}` : 'se borra'}${lock ? `; estaba bloqueado por un proceso que ya no existe (${lock.pid}), y se desbloquea` : ''}`, run: () => removeNative(w, (r.branches || []).some((b) => b.branch === w.branch) || guarded(w.main, w.branch), conCambios) });
   }
@@ -254,7 +258,7 @@ function removeNative(w, isIssueBranch, conCambios = false) {
   const lock = lockOf(w.main, w.path);
   if (lockWhy(lock)) return { status: 1, stderr: lockWhy(lock) };
   // git worktree remove --force no mira los commits de un HEAD suelto (2026-12-14).
-  if (rescate.loose(w.path)) return { status: 1, stderr: rescate.LOOSE };
+  if (rescate.loose(w.path)) return { status: 1, stderr: looseWhy(w.path, w.branch) };
   const pending = carpeta.dematerialize(w.path, { force: conCambios, check: true });
   if (pending.refused.length) return { status: 1, stderr: pending.refused.join('; ') };
   const alive = apps.blocking(apps.stopUnder(w.path));

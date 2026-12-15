@@ -54,8 +54,12 @@ test('después de entregar, retocar lo que el issue entregó no pide plan; otro 
   assert.equal(tl.read(dir).filter((e) => e.result === 'retoque').length, 1, 'el retoque se anota una vez');
   const r = edit(dir, 'src/otro.ts', 'Write');
   assert.ok(denied(r));
-  assert.match(reason(r), /el plan de este worktree ya se entregó\. Sin plan nuevo solo se retoca lo que el issue entregó en api \(src\/a\.ts, src\/categorias\.tsx\), y src\/otro\.ts no está entre eso: es un pedido nuevo, carga \/arnes:plan\./);
+  // 2026-12-14, H17: «carga /arnes:plan» se leía como el ciclo completo, y en los retoques de academico hubo
+  // 5 ediciones negadas. La regla se queda; el motivo dice que lo chico va por el carril corto, que se aprueba solo.
+  assert.equal(reason(r), 'arnes guard: el plan ya se entregó y solo se retoca lo que entregó en api (src/a.ts, src/categorias.tsx); src/otro.ts es un pedido nuevo: si es chico, va por el carril corto de /arnes:plan, que se aprueba solo.');
   assert.equal(tl.planState(tl.read(dir)).delivered, true);
+  // El Stop dice lo mismo con el plan entregado (whyNoPlan, 2026-12-14).
+  assert.equal(require('../scripts/hooks/plan-guard.js').whyNoPlan(tl.planState(tl.read(dir))), 'el plan se entregó: lo nuevo y chico va al carril corto, que se aprueba solo');
   note(dir, { event: 'start', stage: 'plan' });
   assert.ok(denied(edit(dir, 'src/a.ts')), 'un plan nuevo sin aprobar no deja retocar');
 });

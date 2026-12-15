@@ -838,11 +838,13 @@ test('un worktree en HEAD suelto con commits que no están en ninguna rama no se
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.match(r.stdout, /^ningún issue mergeado que se pueda cerrar sin preguntar$/m);
   r = issues(dir, 'clean', 'cobros');
-  assert.match(r.stdout, /^- carpeta .*\/worktrees\/cobros · .*se queda: tiene commits que no están en ninguna rama$/m, r.stdout);
+  // 2026-12-14: el motivo dice la salida, ponerles una rama, como hooks/worktree-remove.js para un repo traído.
+  const rama = 'tiene commits que no están en ninguna rama: ponles una rama con git -C "[^"]+/worktrees/cobros" switch -c \\S+-suelto';
+  assert.match(r.stdout, new RegExp(`^- carpeta .*/worktrees/cobros · .*se queda: ${rama}$`, 'm'), r.stdout);
   for (const args of [['close', 'cobros', '--write'], ['clean', 'cobros', '--write'], ['cerrar', '--write'], ['cerrar', 'cobros', '--write', '--con-cambios']]) {
     r = issues(dir, ...args);
     assert.equal(r.status, 1, `${args.join(' ')}: ${r.stdout}${r.stderr}`);
-    assert.match(r.stdout, /^se queda carpeta .*\/worktrees\/cobros: tiene commits que no están en ninguna rama$/m, `${args.join(' ')}: ${r.stdout}`);
+    assert.match(r.stdout, new RegExp(`^se queda carpeta .*/worktrees/cobros: ${rama}$`, 'm'), `${args.join(' ')}: ${r.stdout}`);
     assert.ok(fs.existsSync(cobros), `${args.join(' ')}: el worktree sigue`);
     assert.equal(h.git(cobros, 'rev-parse', 'HEAD'), suelto);
   }

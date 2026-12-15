@@ -101,6 +101,12 @@ function planState(entries) {
   return { open: true, approved: after.some((e) => is(e, 'note', 'aprobado')), written: after.some((e) => is(e, 'end')), at: entries[i].at };
 }
 
+// La hora de la última entrega del worktree (su último end ship ok), o null (ship.js deliverCommit, 2026-12-14).
+const deliveredAt = (entries) => (entries.filter(shipped).pop() || {}).at || null;
+// El HEAD de cada workspace en esa entrega ({ <ws>: sha }, ship.js finish), o null: desde ahí mide el carril
+// corto lo que la rama trae commiteado (touched-files.js ahead, 2026-12-14).
+const deliveredHeads = (entries) => (entries.filter(shipped).pop() || {}).cabezas || null;
+
 // Lo que se puede retocar sin plan nuevo (decisión de la persona del 2026-11-26): con el último plan
 // entregado (un end ship ok después de su start, sin cancelarlo ni moverlo), los archivos que el issue
 // ya entregó, que ship anota en cada end ship ok (entregados: { <ws>: [rutas relativas al workspace] }).
@@ -306,7 +312,7 @@ function summary(root, { sessionStart = 0, since } = {}) {
   };
 }
 
-module.exports = { FILE, PREP, STAGES, RED_CAP, personYes, append, read, format, planState, retouchable, prepOpen, stageOpen, redStreak, prepInTurn, tasks, corrida, summary };
+module.exports = { FILE, PREP, STAGES, RED_CAP, personYes, append, read, format, planState, deliveredAt, deliveredHeads, retouchable, prepOpen, stageOpen, redStreak, prepInTurn, tasks, corrida, summary };
 
 function main() {
   let args;

@@ -87,13 +87,24 @@ function withExt(ws, files, exts) {
 // Las zonas de riesgo se miden también sobre ellos. Antes se medían solo sobre los tocados contra HEAD,
 // y un cambio que llegó ya commiteado (el avance directo a otra rama, un commit a mano) pasaba como
 // «ninguna zona tocada»: en academico, el guard del token y la ACL (sesión del 2026-11-25).
+// Con heads (el HEAD de cada workspace en la última entrega del worktree, lib/timeline.js deliveredHeads), solo
+// lo que cambió desde ese commit: el carril corto mide el plan nuevo, no lo que el pedido anterior, entregado
+// sin fusionar, dejó en la rama (2026-12-14, H15: en 316146f7 un plan corto de tres specs salía del carril por
+// esa zona de riesgo). Por el commit y no por la hora: un commit con la fecha atrasada o una rama vieja dejaban
+// fuera una zona de riesgo nueva. Sin ese commit, o si ya no es un ancestro de HEAD, todo: ante la duda, de más.
 // → [rutas relativas al workspace]
-function ahead(ws, project = null) {
+function ahead(ws, project = null, heads = null) {
   const def = targetBranch(project, ws) || mergeTargets(ws.gitRoot).branch;
   const ref = [`origin/${def}`, def].find((r) => refExists(ws.gitRoot, r));
   if (!ref) return [];
   const d = git(ws.dir, ['diff', '--name-only', '--diff-filter=d', '--relative', `${ref}...HEAD`, '--']);
-  return d.status === 0 ? lines(d.stdout).filter((f) => !NEVER.test(f) && f !== OWN).sort() : [];
+  const all = d.status === 0 ? lines(d.stdout).filter((f) => !NEVER.test(f) && f !== OWN).sort() : [];
+  const base = heads && heads[ws.name];
+  if (!base || !all.length || git(ws.gitRoot, ['merge-base', '--is-ancestor', base, 'HEAD']).status !== 0) return all;
+  const after = git(ws.dir, ['diff', '--name-only', '--diff-filter=d', '--relative', base, 'HEAD', '--']);
+  if (after.status !== 0) return all;
+  const changed = new Set(lines(after.stdout));
+  return all.filter((f) => changed.has(f));
 }
 
 module.exports = { NEVER, GENERATED, touched, added, deleted, withExt, ahead };

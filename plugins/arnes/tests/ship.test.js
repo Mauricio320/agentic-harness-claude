@@ -580,6 +580,29 @@ test('committed: el commit lleva lo que verificó la bandera; si un hook pre-com
   assert.match(r.stdout, /FALLA front: el commit \w+ no lleva el contenido que verificó la bandera\. .*: src\/a\.ts$/m);
 });
 
+// 2026-12-14, revisión de H19: con dos repos, el commit del primero anota la hora, y si el del segundo fallaba
+// (un hook), repetir --commit con el mismo mensajes.json se rechazaba como «de un commit anterior», aunque el
+// mensaje del segundo nunca se usó.
+test('deliver --commit: tras una falla a medias en una carpeta, repetirlo con el mismo mensajes.json commitea lo que faltó', () => {
+  const { root, api, front } = folder();
+  ready(root);
+  let r = ship(root, ['deliver']);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  h.write(root, '.tmp/harness/ship/mensajes.json', JSON.stringify({ api: { asunto: 'feature(api): cobros' }, front: { asunto: 'feature(front): cobros' } }));
+  const hook = path.join(front, '.git', 'hooks', 'pre-commit');
+  fs.writeFileSync(hook, '#!/bin/sh\necho "rechazado por el hook" >&2\nexit 1\n');
+  fs.chmodSync(hook, 0o755);
+  r = ship(root, ['deliver', '--commit']);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /FALLA front: el commit no se hizo/);
+  assert.equal(h.git(api, 'log', '-1', '--format=%s'), 'feature(api): cobros');
+  fs.rmSync(hook);
+  r = ship(root, ['deliver', '--commit']);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /^api: ya commiteado en [0-9a-f]{10}; no lo repito$/m);
+  assert.equal(h.git(front, 'log', '-1', '--format=%s'), 'feature(front): cobros');
+});
+
 test('check avisa cuando ningún workspace declara contract: el orden es el del manifiesto', () => {
   const { root } = folder({ contract: false });
   ready(root);
@@ -641,6 +664,58 @@ test('check: en el carril corto, con el cambio dentro, no hace falta el revisor;
   assert.equal(r.status, 1, r.stdout);
   assert.match(r.stdout, /tocó 7 archivos/);
   assert.match(r.stdout, /resultado: FALTA RESOLVER\n  revisar/);
+});
+
+// 2026-12-14, H15 (316146f7): en un worktree donde el pedido anterior se entregó sin fusionar, un plan corto
+// de tres specs salía del carril por lo que la rama ya traía commiteado.
+test('check: un plan corto después de otro pedido entregado sin fusionar en la misma rama sigue en el carril', () => {
+  const dir = h.tmp('ship-corto-tras-entrega');
+  h.repo(dir, { '.claude/harness.json': h.repoManifest('api', h.workspace({ name: 'api', riskPaths: ['src/auth/**'] })), '.gitignore': '.tmp/\n', 'src/a.ts': 'a\n' });
+  h.git(dir, 'switch', '-q', '-c', 'feature/primero');
+  const tl = require('../scripts/lib/timeline.js');
+  // El primer pedido: plan completo, una zona de riesgo y ocho archivos, commiteado y entregado sin fusionar.
+  tl.append(dir, { event: 'start', stage: 'plan', detail: 'primer pedido' });
+  tl.append(dir, { event: 'note', stage: 'plan', result: 'aprobado' });
+  h.write(dir, 'src/auth/guard.ts', 'g\n');
+  for (const n of [1, 2, 3, 4, 5, 6, 7]) h.write(dir, `src/p${n}.ts`, 'p\n');
+  h.commitAll(dir, 'feat: el primer pedido');
+  const delivered = h.git(dir, 'rev-parse', 'HEAD');
+  tl.append(dir, { event: 'end', stage: 'ship', result: 'ok', detail: 'subido', entregados: { api: ['src/auth/guard.ts'] }, cabezas: { api: delivered } });
+  // El segundo: un plan corto de tres specs en la misma rama.
+  tl.append(dir, { event: 'start', stage: 'plan', detail: 'tres specs' });
+  tl.append(dir, { event: 'note', stage: 'plan', result: 'aprobado', detail: 'carril corto: aprobado por reglas (api, 3 archivo(s))' });
+  for (const n of [1, 2, 3]) h.write(dir, `src/p${n}.spec.ts`, 'test\n');
+  assert.equal(h.run('gate-flag.js', ['write', 'api', '--result', 'pass'], { cwd: dir }).status, 0);
+  let r = ship(dir, ['check']);
+  assert.doesNotMatch(r.stdout, /aviso: el plan se aprobó por reglas, en el carril corto, pero el cambio/);
+  assert.match(r.stdout, /revisión: no hace falta: el plan es del carril corto/);
+  assert.match(r.stdout, /riskPaths tocadas: src\/auth\/guard\.ts → REVISIÓN HUMANA OBLIGATORIA en el MR/, 'el MR sigue nombrando la zona que la rama trae');
+  assert.equal(r.status, 0, r.stdout);
+  // Una zona de riesgo commiteada después de esa entrega sí es del plan nuevo: sale del carril. Se mide desde el
+  // commit entregado, no por la hora: la fecha del commit puede ser cualquiera.
+  h.write(dir, 'src/auth/token.ts', 't\n');
+  h.git(dir, 'add', 'src/auth/token.ts');
+  // Fechado en 2001, autor y commit: un reloj atrasado o un rebase con --committer-date-is-author-date.
+  const old = (...args) => require('child_process').execFileSync('git', args, { cwd: dir, env: { ...process.env, GIT_AUTHOR_DATE: '2001-01-01T00:00:00', GIT_COMMITTER_DATE: '2001-01-01T00:00:00' } });
+  old('commit', '-q', '-m', 'a mano, después de entregar');
+  assert.equal(h.run('gate-flag.js', ['write', 'api', '--result', 'pass'], { cwd: dir }).status, 0);
+  const sale = /aviso: el plan se aprobó por reglas, en el carril corto, pero el cambio tocó zonas de riesgo \(src\/auth\/token\.ts\)/;
+  r = ship(dir, ['check']);
+  assert.match(r.stdout, sale);
+  // 2026-12-14, revisión: medido por la hora, un merge que trae commits fechados antes de la entrega o una rama
+  // vieja sacaban la zona de la cuenta. Desde el commit entregado, cuenta igual; si ya no es un ancestro, todo.
+  h.git(dir, 'reset', '-q', '--hard', delivered);
+  h.git(dir, 'switch', '-q', '-c', 'lado', 'main');
+  h.write(dir, 'src/auth/token.ts', 't\n');
+  h.git(dir, 'add', 'src/auth/token.ts');
+  old('commit', '-q', '-m', 'de otro lado');
+  h.git(dir, 'switch', '-q', 'feature/primero');
+  h.git(dir, 'merge', '-q', '--no-ff', '-m', 'trae lado', 'lado');
+  assert.equal(h.run('gate-flag.js', ['write', 'api', '--result', 'pass'], { cwd: dir }).status, 0);
+  assert.match(ship(dir, ['check']).stdout, sale, 'un merge después de la entrega');
+  h.git(dir, 'switch', '-q', 'lado');
+  assert.equal(h.run('gate-flag.js', ['write', 'api', '--result', 'pass'], { cwd: dir }).status, 0);
+  assert.match(ship(dir, ['check']).stdout, sale, 'otra rama, sin el commit entregado');
 });
 
 test('check, el turno y el revisor: una zona de riesgo que la rama ya trae commiteada, sin llegar a su destino, cuenta', () => {

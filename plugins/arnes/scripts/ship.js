@@ -93,7 +93,7 @@ const crypto = require('crypto');
 const { spawnSync } = require('child_process');
 const { checkFlag, flagPath, readLast } = require('./gate-flag.js');
 const { checkReview, RISK } = require('./review.js');
-const { append, read, tasks } = require('./lib/timeline.js');
+const { append, read, tasks, deliveredAt, deliveredHeads } = require('./lib/timeline.js');
 const { parseArgs } = require('util');
 const { informe } = require('./informe.js');
 const I = require('./lib/issues.js');
@@ -269,10 +269,14 @@ function shortLane(project) {
   const note = entries.slice(start + 1).filter((e) => e.stage === 'plan' && e.result === 'aprobado').pop();
   return Boolean(note && /^carril corto/.test(note.detail || ''));
 }
+// El carril corto mide el plan nuevo: de lo commiteado, solo lo posterior a la última entrega de este
+// worktree, desde el HEAD que dejó (touched-files.js ahead). La zona de riesgo que dejó el pedido anterior,
+// entregado sin fusionar, la sacaba del carril (2026-12-14, H15, 316146f7); el MR la sigue nombrando (riskFiles).
 function shortOverflow(project, list) {
   if (!shortLane(project)) return null;
   const files = list.reduce((n, x) => n + x.files.length + x.gone.length, 0);
-  const risk = list.flatMap((x) => riskFiles(project, x.ws, x.files));
+  const heads = deliveredHeads(read(project.root));
+  const risk = list.flatMap((x) => [...new Set([...x.files, ...ahead(x.ws, project, heads)])].filter((f) => matchAny(x.ws.riskPaths, f)).sort());
   const why = [list.length > 1 && `tocó ${list.length} workspaces`, files > CORTO_MAX && `tocó ${files} archivos`, risk.length && `tocó zonas de riesgo (${risk.join(', ')})`].filter(Boolean);
   return why.length ? why.join(', ') : null;
 }
@@ -645,7 +649,9 @@ function delivered(d, name, files) {
 
 function finish(project, d, result, detail, say, shown = false) {
   const entregados = result === 'ok' && d && d.entregados && Object.keys(d.entregados).length ? d.entregados : undefined;
-  append(project.root, { event: 'end', stage: 'ship', result, detail, entregados });
+  // cabezas: el HEAD de cada workspace, desde donde el carril corto mide el plan siguiente (touched-files.js ahead).
+  const cabezas = result === 'ok' ? Object.fromEntries(project.workspaces.filter((w) => w.adoptable).map((w) => [w.name, git(w.gitRoot, ['rev-parse', 'HEAD']).stdout.trim()]).filter(([, h]) => h)) : undefined;
+  append(project.root, { event: 'end', stage: 'ship', result, detail, entregados, cabezas });
   if (d && d.informe && !shown) say(`informe: ${posix(d.informe)}`);
   if (d && d.informe) say(d.frase ? 'frase: dila' : 'frase: ya se dijo en esta corrida');
   const list = tasks(read(project.root));
@@ -668,7 +674,9 @@ function deliverPrepare(project, o, say) {
   // Los ajustes que viajaron en un commit de una entrega anterior que no se subió (la persona dijo que no
   // al push) siguen esperando su marca: se marcan cuando ese commit salga en un push (2026-12-14).
   const waiting = prev && Array.isArray(prev.viajaron) ? prev.viajaron.filter((v) => !v.subido) : [];
-  const d = { at: fresh ? new Date().toISOString() : prev.at, informe: rep.file, frase: rep.first, soloCommit: Boolean(o.soloCommit), viajaron: waiting.length ? waiting : undefined };
+  // ultimoCommit: cuándo commiteó ship por última vez en este worktree, para no tomar después el mismo
+  // mensajes.json (deliverCommit, 2026-12-14).
+  const d = { at: fresh ? new Date().toISOString() : prev.at, informe: rep.file, frase: rep.first, soloCommit: Boolean(o.soloCommit), viajaron: waiting.length ? waiting : undefined, ultimoCommit: (prev && prev.ultimoCommit) || undefined };
   const save = (extra = {}) => {
     fs.mkdirSync(shipDir(project), { recursive: true });
     fs.writeFileSync(deliveryFile(project), JSON.stringify({ ...d, ...extra }, null, 2) + '\n');
@@ -751,6 +759,21 @@ function deliverCommit(project, say) {
   // El commit propio de cada workspace queda anotado: correr --commit otra vez (o después de una falla
   // a medias) no lo repite ni lo toma por un HEAD movido, y sigue a la pregunta del push.
   const commits = d.commits || {};
+  // Un mensajes.json anterior a la última entrega o al último commit de ship es de otro commit: nada lo
+  // borra, porque el push lee de ahí el título del MR. 2026-12-14, H19: en 316146f7 un commit salió con el
+  // mensaje de la entrega anterior.
+  const pending = d.order.filter((name) => {
+    const ws = project.workspaces.find((w) => w.name === name);
+    return !(ws && commits[name] && commits[name] === git(ws.gitRoot, ['rev-parse', 'HEAD']).stdout.trim());
+  });
+  // Si esta misma corrida ya commiteó algún workspace con él, el archivo es el de esta entrega: tras una falla a
+  // medias, repetir --commit no lo rechaza por la hora de ese commit (2026-12-14).
+  const begun = pending.length < d.order.length;
+  const since = Math.max(Date.parse(deliveredAt(read(project.root))) || 0, (!begun && Date.parse(d.ultimoCommit)) || 0);
+  if (pending.length && fs.statSync(messagesFile(project)).mtimeMs <= since) {
+    say(`ship: ${posix(messagesFile(project))} es de un commit anterior: escríbelo de nuevo con Write, con el mensaje de este cambio, y vuelve a correr ship.js deliver --commit`);
+    return 1;
+  }
   for (const name of d.order) {
     const ws = project.workspaces.find((w) => w.name === name);
     const m = msgs[name];
@@ -801,6 +824,7 @@ function deliverCommit(project, say) {
       return 1;
     }
     commits[name] = git(ws.gitRoot, ['rev-parse', 'HEAD']).stdout.trim();
+    d.ultimoCommit = new Date().toISOString();
     delivered(d, name, lines(git(ws.dir, ['diff-tree', '--no-commit-id', '--name-only', '-r', '--relative', 'HEAD']).stdout));
     fs.writeFileSync(deliveryFile(project), JSON.stringify({ ...d, commits }, null, 2) + '\n');
     done.push(name);

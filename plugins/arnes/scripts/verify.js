@@ -3,7 +3,8 @@
 // adentro, y una sola salida.
 //   run [--base <commit>] [--tras-tests]
 //     anota start verify y busca los workspaces con tocados respecto del base (HEAD, o el primer padre
-//     de un merge ya commiteado, que la skill pasa con --base). Sin --tras-tests, si algún workspace
+//     de un merge ya commiteado, que la skill pasa con --base; en un repo donde ese commit no existe, HEAD,
+//     y lo dice en una línea). Sin --tras-tests, si algún workspace
 //     adoptable tiene código nuevo sin spec (test-select.js --missing; sin specPattern no busca y lo
 //     dice), arma su entrada de
 //     test-writer (build.js input --para test-writer) y se detiene: la skill lanza un test-writer por
@@ -87,16 +88,33 @@ function fresh(project, ws, base) {
   return Boolean(flag.rules) && (flag.base || 'HEAD') === want;
 }
 
+// El base de cada workspace: el que pasó la skill, o HEAD en un repo donde ese commit no existe. En una
+// carpeta de varios repos la skill pasa el primer padre del merge de uno, y en los demás git respondía
+// «bad object» y verify no corría (2026-12-14, H18, d9cade80 y c97beca0). Lo dice una vez por workspace.
+function basesOf(base) {
+  const seen = new Map();
+  return (ws) => {
+    if (base === 'HEAD') return base;
+    if (!seen.has(ws.name)) {
+      const ok = git(ws.gitRoot, ['rev-parse', '--verify', '--quiet', `${base}^{commit}`]).status === 0;
+      if (!ok && ws.adoptable) console.log(`${ws.name}: el base ${base.slice(0, 10)} no existe en este repo; lo verifico contra HEAD`);
+      seen.set(ws.name, ok ? base : 'HEAD');
+    }
+    return seen.get(ws.name);
+  };
+}
+
 function run(project, base, afterTests, integration = false) {
   adopcion.begin(project.root, 'verify');
   if (!afterTests) append(project.root, { event: 'start', stage: 'verify', detail: base === 'HEAD' ? undefined : `base ${base}` });
+  const baseOf = basesOf(base);
   const found = [];
   for (const ws of project.workspaces) {
     if (!fs.existsSync(ws.dir)) continue;
-    const t = touched(ws, base, project);
+    const t = touched(ws, baseOf(ws), project);
     if (t.error && !ws.adoptable) continue;
     if (t.error) die(`verify: ${t.error}`);
-    const gone = t.files.length ? [] : deleted(ws, base).files || [];
+    const gone = t.files.length ? [] : deleted(ws, baseOf(ws)).files || [];
     if (t.files.length || gone.length) found.push({ ws, files: t.files.filter((f) => fs.existsSync(path.join(ws.dir, f))) });
   }
   const say = (l) => console.log(l);
@@ -112,8 +130,8 @@ function run(project, base, afterTests, integration = false) {
   }
   for (const { ws } of found.filter((x) => !x.ws.adoptable)) say(`${ws.name}: no adoptable todavía; tiene cambios, pero no se verifica`);
   const adoptable = found.filter((x) => x.ws.adoptable);
-  const kept = new Set(adoptable.filter((x) => fresh(project, x.ws, base)).map((x) => x.ws.name));
-  const fresh0 = new Map(adoptable.map(({ ws }) => [ws.name, new Set(added(ws, base, project).files || [])]));
+  const kept = new Set(adoptable.filter((x) => fresh(project, x.ws, baseOf(x.ws))).map((x) => x.ws.name));
+  const fresh0 = new Map(adoptable.map(({ ws }) => [ws.name, new Set(added(ws, baseOf(ws), project).files || [])]));
   const unspecced = (ws, files) => missingSpecs(ws, files.filter((f) => fresh0.get(ws.name).has(f)));
   const missing = new Map(adoptable.map(({ ws, files }) => [ws.name, unspecced(ws, files)]));
   if (integration) {
@@ -156,7 +174,7 @@ function run(project, base, afterTests, integration = false) {
       results.push({ ws, ok: true, kept: true, section, flag: 'vigente, de una verificación anterior de este mismo contenido', left: [] });
       continue;
     }
-    const gate = node('ci-gate.js', ['--ws', ws.name, '--base', base]);
+    const gate = node('ci-gate.js', ['--ws', ws.name, '--base', baseOf(ws)]);
     const section = gateSection(gate.out);
     let flag = 'sin bandera: el gate salió en rojo';
     let moved = '';
@@ -164,7 +182,7 @@ function run(project, base, afterTests, integration = false) {
       // Un spec renombrado pasa a su nombre nuevo en la línea base antes de la bandera, que así la
       // cubre, y el commit la lleva con gates: (test-baseline.js renombra).
       moved = node('test-baseline.js', ['renombra', ws.name]).out.trim();
-      const w = node('gate-flag.js', ['write', ws.name, '--result', 'pass', ...(base === 'HEAD' ? [] : ['--base', base])]);
+      const w = node('gate-flag.js', ['write', ws.name, '--result', 'pass', ...(baseOf(ws) === 'HEAD' ? [] : ['--base', baseOf(ws)])]);
       flag = w.status === 0 ? w.out.trim() : `la bandera no se escribió: ${w.out.trim()}`;
     }
     results.push({ ws, ok: gate.status === 0, section: moved ? `${section}\n${moved}` : section, flag, left: afterTests ? unspecced(ws, adoptable.find((x) => x.ws === ws).files) : [] });

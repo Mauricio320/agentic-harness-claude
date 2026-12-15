@@ -532,6 +532,42 @@ test('un retoque después de entregar: edita sin plan nuevo, la revisión va aco
   assert.equal(h.git(bare, 'rev-parse', 'feature/cobros'), h.git(dir, 'rev-parse', 'HEAD'));
 });
 
+// 2026-12-14, H19 (316146f7): un commit salió con el mensaje de la entrega anterior, porque mensajes.json
+// seguía ahí y ship lo tomó. Un mensajes.json anterior a la última entrega o al último commit de ship se
+// rechaza, con una línea que el modelo sigue solo: escribirlo de nuevo.
+test('deliver --commit rechaza un mensajes.json escrito para un commit anterior', () => {
+  const { dir } = shippable();
+  assert.equal(run(dir, 'ship.js', ['deliver']).status, 0);
+  h.write(dir, '.tmp/harness/ship/mensajes.json', JSON.stringify({ api: { asunto: 'feat: cobros', mr: { titulo: 'Cobros', descripcion: 'Agrega los cobros.' } } }));
+  assert.equal(run(dir, 'ship.js', ['deliver', '--commit']).status, 0);
+  person(dir, 'sí, súbela');
+  assert.equal(run(dir, 'ship.js', ['deliver', '--push', '--dejar']).status, 0);
+  const first = h.git(dir, 'rev-parse', 'HEAD');
+  const retoque = (text) => {
+    fs.appendFileSync(path.join(dir, 'src/a.ts'), `${text}\n`);
+    assert.equal(run(dir, 'verify.js', ['run']).status, 0);
+    assert.equal(run(dir, 'review.js', ['round']).status, 0);
+    assert.equal(run(dir, 'review.js', ['round', '--marca', '--limpio']).status, 0);
+    assert.equal(run(dir, 'ship.js', ['deliver']).status, 0);
+  };
+  // Después de una entrega: el mensajes.json es el de esa entrega.
+  retoque('color');
+  let r = run(dir, 'ship.js', ['deliver', '--commit']);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /^ship: \S+\/ship\/mensajes\.json es de un commit anterior: escríbelo de nuevo con Write, con el mensaje de este cambio, y vuelve a correr ship\.js deliver --commit$/m);
+  assert.equal(h.git(dir, 'rev-parse', 'HEAD'), first, 'no commitea con el mensaje viejo');
+  h.write(dir, '.tmp/harness/ship/mensajes.json', JSON.stringify({ api: { asunto: 'fix: color' } }));
+  assert.equal(run(dir, 'ship.js', ['deliver', '--commit']).status, 0);
+  assert.equal(h.git(dir, 'log', '-1', '--format=%s'), 'fix: color');
+  // En la misma entrega, una corrección pedida en la pregunta del push: el mensajes.json es el del commit de recién.
+  person(dir, 'corrige primero el borde');
+  retoque('borde');
+  r = run(dir, 'ship.js', ['deliver', '--commit']);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /es de un commit anterior/);
+  assert.equal(h.git(dir, 'log', '-1', '--format=%s'), 'fix: color');
+});
+
 // renova365, 2026-11-19: a la pregunta del push la persona respondió «corrige primero». El modelo cerró la
 // entrega con --sin-push, la corrida quedó sin plan y el guard negó la corrección.
 test('una corrección pedida en la pregunta del push se hace en la misma entrega: el plan sigue aprobado y el push sube los dos commits', () => {
@@ -639,6 +675,8 @@ if (path.basename(process.execPath).toLowerCase().startsWith('glab')) {
   assert.equal(go(['deliver']).status, 0);
   h.write(dir, '.tmp/harness/ship/mensajes.json', JSON.stringify({ api: { asunto: 'feat: cobros', mr: { titulo: 'Cobros', descripcion: 'Agrega los cobros.' } } }));
   assert.equal(go(['deliver', '--commit']).status, 0);
+  // El plan queda en el registro del issue como lo deja issue-branch.js al aprobar.
+  require('../scripts/lib/issues.js').record(require('../scripts/lib/manifest.js').loadProject(dir), { files: [path.join(dir, '.tmp', 'harness', 'plan.md')] });
   person(dir, 'sí');
   const r = go(['deliver', '--push']);
   assert.equal(r.status, 0, r.stdout + r.stderr);
@@ -651,6 +689,14 @@ if (path.basename(process.execPath).toLowerCase().startsWith('glab')) {
   const rec = JSON.parse(fs.readFileSync(path.join(dir, '.tmp', 'harness', 'issues', fs.readdirSync(path.join(dir, '.tmp', 'harness', 'issues'))[0]), 'utf8'));
   assert.equal(rec.state, 'subido');
   assert.deepEqual(rec.mr.map((m) => m.ref), ['7']);
+  // 2026-12-14, H20 (340eb8ee), comprobado y sin cambiar: con el MR abierto, el sí del push borra lo que el
+  // registro del issue anotó (issues.js clean --actual --write): el plan y los informes, los reportes de la
+  // revisión. Lo que no anotó se queda. Qué se conserva lo decide la persona.
+  const st = path.join(dir, '.tmp', 'harness');
+  assert.ok(!fs.existsSync(path.join(st, 'plan.md')), 'el plan se borra');
+  assert.deepEqual(fs.readdirSync(path.join(st, 'informes')), [], 'los informes se borran');
+  assert.ok(!fs.existsSync(path.join(st, 'review', 'ronda-1.md')), 'el reporte de la revisión se borra');
+  for (const f of ['timeline.jsonl', 'review.json', path.join('ship', 'mensajes.json'), path.join('ship', 'entrega.json'), path.join('gate', 'api.json')]) assert.ok(fs.existsSync(path.join(st, f)), `${f} se queda`);
 
   const solo = shippable().dir;
   assert.equal(run(solo, 'ship.js', ['deliver', '--solo-commit']).status, 0);

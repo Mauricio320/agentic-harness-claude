@@ -324,6 +324,29 @@ test('después de commitear lo revisado, un retoque va en ronda acotada aunque e
   assert.match(r.stdout, /ronda 1 de 3 · completa\n/);
 });
 
+// 2026-12-14, H16 (sesión 4dd25ee1): el segundo plan del mismo worktree entró como «ronda 3 de 3,
+// acotada», con el modelo barato, porque review.json era del plan anterior.
+test('un plan nuevo empieza su revisión en la ronda 1 completa, aunque review.json sea de la ronda 2 del plan anterior', () => {
+  const dir = repo({ '.gitignore': '.tmp/\n' });
+  const { append } = require('../scripts/lib/timeline.js');
+  append(dir, { event: 'start', stage: 'plan', detail: 'primer pedido' }, new Date(Date.now() - 60000));
+  fs.writeFileSync(path.join(dir, 'src/a.ts'), 'const a = 2;\n');
+  review(dir, ['input']);
+  report(dir, 0);
+  review(dir, ['mark', '--blockers', '0']);
+  fs.writeFileSync(path.join(dir, 'src/a.ts'), 'const a = 3;\n');
+  assert.match(review(dir, ['input']).stdout, /ronda 2 de 3 · acotada/);
+  report(dir, 0);
+  review(dir, ['mark', '--blockers', '0']);
+  h.git(dir, 'add', 'src/a.ts');
+  h.git(dir, 'commit', '-q', '-m', 'primer pedido entregado');
+  append(dir, { event: 'start', stage: 'plan', detail: 'segundo pedido' }, new Date(Date.now() + 1000));
+  fs.writeFileSync(path.join(dir, 'src/a.ts'), 'const a = 4;\n');
+  const r = review(dir, ['input']);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /ronda 1 de 3 · completa/);
+});
+
 test('input: un nuevo sin trackear que pasa del tope queda fuera con su nota, y uno que no es código se lee aparte', () => {
   const dir = changed();
   h.write(dir, 'src/grande.ts', Array.from({ length: 401 }, (_, i) => `const x${i} = ${i};`).join('\n') + '\n');

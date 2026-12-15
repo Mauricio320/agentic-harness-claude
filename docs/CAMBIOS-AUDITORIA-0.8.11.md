@@ -15,7 +15,7 @@ Quien ejecuta actualiza la columna Estado al empezar y al cerrar cada etapa: `pe
 | 1 | El arnés no ensucia el `harness.json` versionado | 0.9.0 | `feature/0.9.0-ajustes-fuera-del-arbol` | leer la lista de la migración en modo mirar | commiteada en local el 2026-12-14 (`57d3cb2`); sin subir ni fusionar |
 | 2 | La limpieza de worktrees funciona sola | 0.9.1 | `feature/0.9.1-limpieza-sola` | leer la lista del cierre en modo mirar | commiteada en local el 2026-12-14; la rama sale de la de la etapa 1, que no está en `main` |
 | 6 | Cada quien elige el modelo y el esfuerzo de sus agentes | 0.9.2 | `feature/0.9.2-agentes-a-gusto` | nada | commiteada en local el 2026-12-14; pedida ese día |
-| 3 | Lo chico sin trabas | 0.9.3 | `feature/0.9.3-lo-chico` | decir si entra el paso 3.9; el 3.8 si se reproduce | pendiente |
+| 3 | Lo chico sin trabas | 0.9.3 | `feature/0.9.3-lo-chico` | las decisiones D5 y D6 | commiteada en local el 2026-12-14, sin el paso 3.9 |
 | 4 | Varias sesiones a la vez: app de escritorio y puertos | 0.9.4 | `feature/0.9.4-varias-sesiones` | dos ensayos en la app de escritorio | pendiente |
 | 5 | El verde dice algo de las pruebas | 0.10.0 | `feature/0.10.0-pruebas` | nada | pendiente |
 
@@ -70,6 +70,8 @@ Si la persona no dijo otra cosa antes de que empiece la etapa, vale la recomenda
 | D2 | 4 | Cuando una sesión lanza a otra pidiendo worktree de la app, ¿el arnés quita ese pedido en silencio o lo niega con un motivo? | En silencio, si la herramienta lo admite. |
 | D3 | 5 | Un cambio que queda sin una prueba que falle sin él, ¿frena el commit o se muestra en la pregunta del push? | Se muestra. El arnés lo corrige una vez sin preguntar y lo que quede se ve antes de subir. La alternativa es que frene solo cuando el cambio toca `riskPaths`. |
 | D4 | 5 | Un ejemplo del plan que nadie pudo correr, ¿frena la entrega en zonas de riesgo? | No. Ya sale en la pregunta del push, y frenar obligaría a la persona a correrlo ella para destrabar la entrega. |
+| D5 | 3 | Al subir con MR, ship borra el plan, los informes, los reportes de la revisión, las fotos de typecheck y los logs de la app (H20, comprobado). ¿Se conserva algo? | Dejarlo como está. El MR lleva los criterios y la evidencia, y el worktree se borra igual al salir. Quedan la línea de tiempo, la marca de revisión, la bandera, la evidencia de los ejemplos y el registro del pedido. |
+| D6 | 3 | ¿Entra el paso 3.9, que init haga él mismo el commit de lo que crea al adoptar un proyecto? | Sí, en una ronda aparte: cambia lo que el arnés commitea por su cuenta. |
 
 ## 3. Etapa 1 (0.9.0): el arnés no ensucia el `harness.json` versionado
 
@@ -343,6 +345,14 @@ Arregla H15 a H22. La persona lo dijo en la auditoría de la 0.8.8: los cambios 
 **Paso 3.9 La adopción no le pide commits a la persona** (H29). Salió al ejecutar la etapa 1; falta que la persona diga si entra. Al adoptar un proyecto, init le pide commitear lo que crea: el `harness.json` nuevo, el `settings.json` con la rama base, el `.worktreeinclude` y, en una carpeta, el `git init` del repo de carpeta (`skills/init/SKILL.md`, `adopt.js`, `adoption-check.js`, `setup.js`, `issue-branch.js` `folderRepo`). Pasa una vez por proyecto, pero es git a mano sobre archivos del arnés. Hoy no hay otro camino: `ship.js` `isConfig` deja fuera la configuración sin aprobar o sin versionar, y el guard niega commitearla. Diseño por decidir: que init, con su sí, haga ese commit él mismo.
 
 **Paso 3.10 El motivo de un worktree con commits sueltos.** Salió al ejecutar la etapa 2. Cuando un repo traído tiene commits que no están en ninguna rama, `hooks/worktree-remove.js` `judgeFolder` niega salir y aconseja commitearlos con `/arnes:ship --solo-commit`. Ese consejo no sirve: ya están commiteados, lo que falta es una rama. El motivo tiene que decirle al modelo que les ponga una rama.
+
+### Resultado (2026-12-14)
+
+- Hecha en la rama `feature/0.9.3-lo-chico`, sin el paso 3.9. Suite: 726 tests en verde (eran 714).
+- Los cuatro pasos de «reproducir» y «comprobar» se reprodujeron. 3.4: el carril corto se salía por la zona de riesgo que la rama traía del pedido anterior, no por los 51 archivos; ahora mide desde el commit que la última entrega dejó anotado, y si ese commit ya no es ancestro cuenta todo. 3.6: `verify --base` daba «bad object»; ahora cada repo usa su base, o `HEAD` si ese commit no existe ahí. 3.7: ship tomaba un `mensajes.json` viejo; ahora lo rechaza. 3.8: es cierto que ship borra el plan y los informes al subir con MR; no se cambió, es la decisión D5.
+- El guard de secretos. La revisión lo atacó con unos 330 comandos contra el de antes. Encontró cuatro formas que esta etapa había abierto (`grep -f`, `findstr /g:`, un `<.env` pegado a `done`, `find -files0-from`) y las cerró. Cerró además huecos anteriores a la etapa: la sustitución de comando dentro de una asignación, una variable que guarda el nombre del `.env`, un here-string que escondía las líneas siguientes, el primer token de la línea, `git show HEAD:.env`, `curl -F f=@.env` y los globs `.e*`.
+- Quedan abiertos en el guard, anteriores a la etapa: una búsqueda recursiva que lee todo sin nombrar el `.env` (`grep -rn X .`, `rg --hidden --no-ignore`), lo que carga el `.env` sin nombrarlo (`node -r dotenv/config`, `docker compose config`), `git stash show -p`, y escribir el nombre en una llamada y leerlo en otra. Cerrarlos pide decidir cuánto se frena una búsqueda normal.
+- Otros, anteriores a la etapa y sin tocar: `verify --base HEAD^1` en una carpeta resuelve en todos los repos y el que no cambió se verifica contra su propio commit anterior; un archivo de riesgo borrado no cuenta para el carril corto; `ship check` no mide el carril si no hay nada sin commitear.
 
 ### Listo cuando
 

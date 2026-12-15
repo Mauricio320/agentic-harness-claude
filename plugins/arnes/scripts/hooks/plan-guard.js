@@ -114,8 +114,10 @@ function planGuard(input) {
       return null;
     }
     const list = mine ? [...mine].slice(0, 5).join(', ') : '';
+    // 2026-12-14, H17: «carga /arnes:plan» se leía como el ciclo completo (5 ediciones negadas en retoques
+    // de academico). La regla se queda; el motivo dice que lo chico va por el carril corto, que se aprueba solo.
     return deny(
-      `arnes guard: el plan de este worktree ya se entregó. Sin plan nuevo solo se retoca lo que el issue entregó${list ? ` en ${hit.ws.name} (${list}${mine.size > 5 ? ', …' : ''})` : ''}, y ${hit.rel} no está entre eso: es un pedido nuevo, carga /arnes:plan.`,
+      `arnes guard: el plan ya se entregó y solo se retoca lo que entregó${list ? ` en ${hit.ws.name} (${list}${mine.size > 5 ? ', …' : ''})` : ''}; ${hit.rel} es un pedido nuevo: si es chico, va por el carril corto de /arnes:plan, que se aprueba solo.`,
     );
   }
   return deny(
@@ -124,8 +126,9 @@ function planGuard(input) {
   );
 }
 
-// Por qué no hay plan aprobado, según planState. La usa también el Stop.
-const whyNoPlan = (p) => (p.written ? 'el plan está escrito y espera la aprobación de la persona' : p.open ? 'el plan todavía no está escrito' : p.delivered ? 'el plan de este worktree ya se entregó, y esto no es un retoque de lo entregado' : 'esta corrida no tiene plan');
+// Por qué no hay plan aprobado, según planState. La usa también el Stop; con el plan entregado dice lo mismo
+// que el motivo de arriba, el carril corto (2026-12-14).
+const whyNoPlan = (p) => (p.written ? 'el plan está escrito y espera la aprobación de la persona' : p.open ? 'el plan todavía no está escrito' : p.delivered ? 'el plan se entregó: lo nuevo y chico va al carril corto, que se aprueba solo' : 'esta corrida no tiene plan');
 
 module.exports = { planGuard, whyNoPlan };
 

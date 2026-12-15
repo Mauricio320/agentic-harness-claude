@@ -29,10 +29,15 @@
 //   read-guard.js: .env y variantes salvo .env.example, ~/.ssh, ~/.aws, credenciales, llaves,
 //   tokens; con manifiesto, además secretPaths), también dentro de un argumento, como el código de
 //   un node -e o el --env-file=.env de una opción. No depende de una lista de lectores: tail, more,
-//   sed, grep o Select-String caen igual que cat. Solo pasan ls, dir y rm (y Get-ChildItem y
-//   Remove-Item, que son lo mismo en PowerShell), que no muestran el contenido, salvo que su salida
-//   vaya a otro comando por una tubería o el argumento lleve una sustitución ($(...), <(...) o un
-//   backtick). El destino de una redirección de salida (> .env) no cuenta: escribir no lo muestra.
+//   sed, grep o Select-String caen igual que cat. Solo pasan ls, dir, rm, stat, test, find sin -exec
+//   (y Get-ChildItem, Test-Path y Remove-Item), que no muestran el contenido, el texto de echo y printf,
+//   y el patrón de un buscador y el valor de su --exclude, salvo que su salida vaya a otro comando por
+//   una tubería o el argumento lleve una sustitución ($(...), <(...) o un backtick). Con una variable en
+//   la línea, solo si nada en ella abre un archivo (blindLine). El destino de una redirección de salida
+//   (> .env) no cuenta: escribir no lo muestra. Cada sustitución de comando ($(…), `…`, <(…)) se juzga
+//   como un comando más, esté donde esté, y en una línea que nombra un .env no pasa un comando que abre
+//   una ruta que no se ve: una variable, o la entrada de xargs (judgeBlind). Un glob que puede tomar un
+//   .env (.e* en bash; también * en PowerShell) cuenta como el .env.
 //   La negativa trae el .env enmascarado, como la de read-guard.js (lib/env-mask.js)
 // El destino de una rama es el registrado en .tmp/harness/worktrees.json si es de un worktree
 // abierto del registro; si no, la rama por defecto del workspace.
@@ -50,14 +55,14 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { run, deny } = require('../lib/hook.js');
-const { pieces, command, nestedCommand, tokenize, exeName } = require('../lib/shell.js');
+const { pieces, substitutions, command, nestedCommand, tokenize, exeName } = require('../lib/shell.js');
 const { loadProject, resolveWorkspace, validate } = require('../lib/manifest.js');
 const { git, lines } = require('../lib/exec.js');
 const { mergeTargets, unmerged, refExists } = require('../lib/branches.js');
 const { checkFlag } = require('../gate-flag.js');
 const { targetOf, liveLinks } = require('../worktree-ledger.js');
 const { targetsOf } = require('./worktree-remove.js');
-const { secretPath, maskedFile, deniedText } = require('./read-guard.js');
+const { secretPath, secretName, maskedFile, deniedText } = require('./read-guard.js');
 const { touchesDatabase, localDb } = require('../lib/database.js');
 const { nativeWorktree } = require('../lib/worktree-nativo.js');
 const { CONFIG_SPEC, configRoot, storeRoot, configHome, prepAt, AJUSTE, AJUSTE_JS } = require('../lib/configuracion.js');
@@ -368,46 +373,236 @@ function judgeGit(args, dir) {
 // que no es opción) y todo lo que escribe un echo. «git commit -m "valida credentials"» se negaba por nombrar
 // un archivo de credenciales, y «grep -rn credentials src/», por lo mismo.
 // exe solo llega cuando el comando no puede leer nada por otro lado (judgeSecrets relax): sin él, todo cuenta.
+// Lo que sigue a una @ y al último : también cuenta (curl -F f=@.env, git show HEAD:.env, -Path:.env), salvo
+// el : de una unidad (C:). 2026-12-14: esas formas mostraban un .env sin que el guard lo viera.
+const parts = (a) =>
+  a
+    .split(/[\s'"`()[\]{},;=|&<>$@]+/)
+    .filter(Boolean)
+    .flatMap((p) => {
+      const k = p.lastIndexOf(':');
+      return k >= 0 && k !== 1 && k < p.length - 1 ? [p, p.slice(k + 1)] : [p];
+    });
+
 function namedPaths(args, exe = '', gitSub = '') {
   if (TEXT_ONLY.has(exe)) return [];
+  if (SEARCHERS.has(exe)) return searched(exe, args);
   const out = [];
   const message = exe === 'git' && GIT_MESSAGE.has(gitSub);
   const text = message ? (a) => a === '-m' || a === '--message' : exe === 'gh' || exe === 'glab' ? (a) => HOST_TEXT.has(a) : () => false;
   const texted = message || exe === 'gh' || exe === 'glab';
-  let pattern = SEARCHERS.has(exe);
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (/^[0-9&]?>>?$/.test(a)) i++;
     else if (text(a)) i++;
     else if (texted && /^--(message|body|title|description)=/.test(a)) continue;
-    else if (pattern && !/^[-/<]/.test(a)) pattern = false;
-    else {
-      if (pattern && !SEARCH_FLAG.test(a)) pattern = false;
-      if (!/^[0-9&]?>/.test(a) && a !== '<<HEREDOC') out.push(...a.replace(/^</, '').split(/[\s'"`()[\]{},;=|&<>$]+/).filter(Boolean));
-    }
+    else if (!/^[0-9&]?>/.test(a) && a !== '<<HEREDOC') out.push(...parts(a.replace(/^</, '')));
   }
   return out;
+}
+
+// Lo que abre un buscador: sus rutas, no su patrón (el primer argumento suelto, o el valor de -e, --regexp,
+// -Pattern o /c:, que con uno de esos ya no hay patrón suelto), ni el valor de lo que deja archivos fuera
+// (--exclude, --exclude-dir, un -g de rg que empieza por !) o es un número o un tipo. --include, -f, -Path y un
+// -g sin ! nombran lo que el buscador lee: cuentan. Con -f, --file o /g: los patrones salen de un archivo, y
+// todo argumento suelto es una ruta («grep -f pats .env» pasaba, 2026-12-14). Una opción que no está en la
+// tabla puede llevarse el argumento siguiente, y entonces ningún argumento suelto es el patrón. 2026-12-14,
+// H21: «grep -rn --include='*.ts' 'process\.env\.' src» y «grep --exclude='*.env*'» se negaban como si leyeran un .env.
+const SEARCH_OPTS = {
+  grep: { pattern: ['-e', '--regexp'], patfile: ['-f', '--file'], read: ['--include', '--exclude-from'], skip:['-A', '-B', '-C', '-m', '-d', '-D', '--max-count', '--context', '--after-context', '--before-context', '--exclude', '--exclude-dir', '--label', '--binary-files', '--directories', '--devices'] },
+  rg: { pattern: ['-e', '--regexp'], patfile: ['-f', '--file'], glob: ['-g', '--glob', '--iglob'], skip: ['-A', '-B', '-C', '-m', '-d', '-t', '-T', '-j', '-M', '-E', '-r', '--max-count', '--context', '--after-context', '--before-context', '--max-depth', '--type', '--type-not', '--threads', '--max-columns', '--encoding', '--replace'] },
+  'select-string': { pattern: ['-pattern'], read: ['-path', '-literalpath', '-include'], skip: ['-exclude', '-encoding', '-context'], flag: ['-simplematch', '-casesensitive', '-quiet', '-list', '-notmatch', '-allmatches', '-raw', '-noemphasis'] },
+};
+SEARCH_OPTS.egrep = SEARCH_OPTS.fgrep = SEARCH_OPTS.grep;
+SEARCH_OPTS.sls = SEARCH_OPTS['select-string'];
+
+function searched(exe, args) {
+  const out = [];
+  const loose = [];
+  let given = false;
+  let unknown = false;
+  const opts = SEARCH_OPTS[exe] || {};
+  const ps = exe === 'select-string' || exe === 'sls';
+  const kindOf = (name) => ['pattern', 'patfile', 'read', 'glob', 'skip', 'flag'].find((k) => (opts[k] || []).includes(ps ? name.toLowerCase() : name));
+  const value = (kind, v) => {
+    if (kind === 'pattern' || kind === 'patfile') given = true;
+    if (kind === 'patfile' || kind === 'read' || (kind === 'glob' && !v.startsWith('!'))) out.push(...parts(v));
+  };
+  // La posición de la primera letra con valor en un grupo de opciones cortas, si todas las anteriores son banderas.
+  const clustered = (a) => {
+    let j = 1;
+    while (j < a.length && !kindOf(`-${a[j]}`) && SEARCH_FLAG.test(`-${a[j]}`)) j++;
+    const k = j < a.length && kindOf(`-${a[j]}`);
+    return k && k !== 'flag' ? j : 0;
+  };
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    // Las redirecciones: la salida no cuenta; la entrada (grep KEY < .env) es lo que lee.
+    if (/^[0-9&]?>>?$/.test(a)) i++;
+    else if (/^[0-9&]?>/.test(a) || a === '<<HEREDOC') continue;
+    else if (a === '<') out.push(...parts(args[++i] || ''));
+    else if (a.startsWith('<')) out.push(...parts(a.slice(1)));
+    else if (a === '--') {
+      loose.push(...args.slice(i + 1));
+      break;
+    } else if (exe === 'findstr' && /^\/[a-z]+(:.*)?$/i.test(a)) {
+      const [, k, v] = /^\/([a-z]+)(?::(.*))?$/i.exec(a);
+      if (/^[cg]$/i.test(k)) given = true;
+      if (/^[gfd]$/i.test(k)) out.push(...parts(v || ''));
+    } else if (!a.startsWith('-') || a === '-') loose.push(a);
+    else {
+      // -Path:.env en PowerShell; --include=X o -eKEY en grep y rg.
+      const eq = (ps ? /^(-[\w-]+):(.*)$/ : /^(--[\w-]+)=(.*)$/).exec(a);
+      const short = ps ? null : /^(-[A-Za-z])(.+)$/.exec(a);
+      const kind = kindOf(a);
+      if (kind === 'flag' || (!ps && !kind && SEARCH_FLAG.test(a))) continue;
+      if (kind) value(kind, args[++i] || '');
+      else if (eq && kindOf(eq[1])) value(kindOf(eq[1]), eq[2]);
+      else if (eq && !ps) out.push(...parts(eq[2]));
+      else if (short && clustered(a)) {
+        // Letras juntas hasta la primera que lleva valor: -rnf.env, -rnf .env o -eKEY (2026-12-14).
+        const j = clustered(a);
+        value(kindOf(`-${a[j]}`), a.slice(j + 1) || args[++i] || '');
+      } else {
+        unknown = unknown || !loose.length;
+        out.push(...parts(a));
+      }
+    }
+  }
+  return [...out, ...(given || unknown ? loose : loose.slice(1)).flatMap(parts)];
 }
 
 // Copiar un .env por el shell se niega como leerlo; el arnés lo copia a un worktree sin mostrarlo.
 const COPIERS = new Set(['cp', 'copy', 'xcopy', 'robocopy', 'copy-item', 'cpi', 'install', 'rsync']);
 const EQUIPAR = path.join(__dirname, '..', 'worktree-carpeta.js').split(path.sep).join('/');
 
-function judgeSecrets(cmd, piece, dir, namesOnly = false, line = { calm: false, alone: false }) {
+// find solo lista mientras no abra, ejecute, escriba ni borre lo que encuentra (2026-12-14, H21: «find . -name
+// '.env*'» se negaba). Lo mismo que LISTERS, para la regla de secretos. -files0-from lee los nombres de un
+// archivo y los repite en sus errores: muestra lo que tiene (2026-12-14).
+const FIND_ACTS = /^-(exec|execdir|ok|okdir|fprint0?|fprintf|fls|delete|files0-from)$/;
+const lists = (exe, args) => LISTERS.has(exe) || (exe === 'find' && !args.some((a) => FIND_ACTS.test(a)));
+// Las palabras del shell que abren un comando (do ls …, if [ -f … ], then echo …): se juzga el comando. Una
+// redirección detrás de done, fi o } es del bloque, no un comando: «done <.env» se juzgaba como el comando
+// «<.env», sin argumentos, y pasaba (2026-12-14).
+const OPENERS = new Set(['do', 'done', 'then', 'else', 'elif', 'fi', '{', '}', 'if', 'while', 'until', '!']);
+function bare(cmd) {
+  let { exe, raw, args } = cmd;
+  while (OPENERS.has(exe) && args.length && !/^[0-9&]?[<>]/.test(args[0])) [exe, raw, args] = [exeName(args[0]), args[0], args.slice(1)];
+  return { ...cmd, exe, raw, args };
+}
+
+// Un glob que puede abrir un .env: en bash el que empieza con punto (.e*, .en?), porque * no toma los archivos
+// con punto; en PowerShell y cmd también *, que sí los toma. git interpreta sus rutas él mismo (judgeAdd).
+// 2026-12-14: «cat .e*» y «Get-Content *» mostraban el .env.
+const ENV_NAMES = ['.env', '.env.local', '.envrc'];
+function globSecret(p, dialect) {
+  const base = p.split(/[\\/]/).pop();
+  if (!/[*?[]/.test(base) || (dialect === 'bash' && !base.startsWith('.'))) return null;
+  const glob = base.replace(/[.+^${}()|\\]/g, (c) => `\\${c}`).replace(/\[!/g, '[^').replace(/\*/g, '.*').replace(/\?/g, '.');
+  let re;
+  try {
+    re = new RegExp(`^${glob}$`, 'i');
+  } catch {
+    return 'puede abrir un archivo .env';
+  }
+  return ENV_NAMES.some((n) => re.test(n)) ? 'puede abrir un archivo .env' : null;
+}
+
+// El primer .env que nombra la línea, en cualquier parte: una asignación (f=.env), un heredoc, el texto de un
+// echo. Es la única regla que parte la línea entera y no sus comandos, también por / y \: solo decide si un
+// comando que abre una ruta que no se ve (una variable, o la entrada de xargs) puede estar abriendo un .env.
+// Solo .env: «credentials» o «token» son palabras de todos los días. 2026-12-14: «f=.env; cat "$f"» pasaba,
+// porque la asignación no es un comando y cat no nombra nada.
+const ENV_WHY = 'es un archivo .env';
+function namedEnv(text, dialect) {
+  const words = [text, ...tokenize(text, dialect)].join(' '); // con las comillas resueltas: f=.e''nv
+  for (const p of [...parts(words), ...words.split(/[\s'"`()[\]{},;=|&<>$@\\/:]+/)]) {
+    const why = (p && secretName(p) === ENV_WHY && ENV_WHY) || globSecret(p, dialect);
+    if (why) return { p, why };
+  }
+  return null;
+}
+
+// ¿El comando abre una ruta que no se ve? xargs y parallel, las de su entrada; los demás, una variable en sus
+// argumentos. No cuentan los que no abren nada (listar, comprobar, texto, cd, las palabras del shell y las
+// asignaciones) ni el mensaje de un commit o de un MR.
+const VAR_QUIET = new Set(['export', 'local', 'declare', 'typeset', 'readonly', 'unset', 'set', 'shift', 'return', 'exit', 'true', 'false', ':', 'read', 'sleep']);
+function blindOpen(cmd, piece, dialect, dir) {
+  const { exe, args } = cmd;
+  if (exe === 'xargs' || exe === 'parallel') return true;
+  if (TEXT_ONLY.has(exe) || lists(exe, args) || OPENERS.has(exe) || LOOPS.has(exe) || CD.has(exe) || VAR_QUIET.has(exe)) return false;
+  // git commit -F "$f" sí abre: el mensaje sale de ese archivo, y su primera línea se ve.
+  const fromFile = args.some((a) => /^(-F|--file\b)/.test(a));
+  if (!fromFile && (exe === 'gh' || exe === 'glab' || (exe === 'git' && GIT_MESSAGE.has(splitGit(args, dir).sub)))) return false;
+  return liveVar(piece.text, dialect);
+}
+function judgeBlind(whole, piece, dir, line) {
+  const cmd = bare(whole);
+  if (!line.env || !blindOpen(cmd, piece, line.dialect, dir)) return null;
+  return `${cmd.raw}: abre una ruta que no se ve (una variable o su entrada) en una línea que nombra ${line.env.p}, que ${line.env.why}${deniedText(line.env.why, '')}`;
+}
+
+// ¿Una variable viva? Lo de entre comillas simples es literal en bash y en PowerShell, y un $ escapado o que
+// no abre un nombre (el $ final de un regex) no expande. 2026-12-14, H21: «grep -n '^\.env\$' .gitignore» se
+// negaba por el $ del patrón. En PowerShell $null, $true y $false son constantes: «Test-Path .env; gc a.md
+// 2>$null» se negaba (2026-12-14). En cmd todo $ cuenta.
+function liveVar(text, dialect) {
+  const esc = { bash: '\\', powershell: '`' }[dialect];
+  if (!esc) return /\$/.test(text);
+  let dq = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === esc) i++;
+    else if (ch === "'" && !dq) {
+      i = text.indexOf("'", i + 1);
+      if (i < 0) return true;
+    } else if (ch === '"') dq = !dq;
+    else if (ch === '$' && /[\w{(?!#*@$^]/.test(text[i + 1] || '') && !(dialect === 'powershell' && /^(null|true|false)\b/i.test(text.slice(i + 1)))) return true;
+  }
+  return false;
+}
+
+// La línea entera no abre ningún archivo para mostrarlo: cada comando lista o comprueba nombres, es texto
+// (echo, printf), es la cabecera de un bucle o una palabra del shell, o recibe por tubería y solo da forma
+// a nombres; y nada expande. Ahí una variable no lleva un secreto a ningún lector, así que el $ no importa.
+// 2026-12-14, H21: «for f in .env .env.prod; do test -f "$f" && echo "$f existe"; done» se negaba.
+function blindLine(all, text, dialect) {
+  if (expands(text)) return false;
+  const namer = (p) => p && NAMERS.has(bare(command(p.text, dialect) || { args: [] }).exe) && PLAIN.test(p.text) && !FROM_INPUT.test(p.text);
+  return all.every((p, n) => {
+    const c = command(p.text, dialect);
+    if (!c) return true;
+    if (p.sep === '|' && !namer(all[n + 1])) return false;
+    const { exe, args } = bare(c);
+    return OPENERS.has(exe) || LOOPS.has(exe) || TEXT_ONLY.has(exe) || lists(exe, args) || (n > 0 && all[n - 1].sep === '|' && namer(p));
+  });
+}
+
+function judgeSecrets(whole, piece, dir, namesOnly = false, line = { calm: false, alone: false }) {
+  const cmd = bare(whole);
   const { project } = workspaceAt(dir);
   // Lo aflojado (listar, el texto de un echo o de un mensaje, el patrón de un buscador) vale solo si nada
   // puede abrir después lo que el comando nombra: la línea entera no usa variables ni expansiones (cat $_
-  // lee el último argumento del comando anterior), su salida no sigue por tubería más que a formateadores
-  // de nombres, y si la manda a un archivo, el comando va solo.
-  const toFile = cmd.args.some((a) => /^[0-9&]?>/.test(a));
-  const relax = line.calm && !expands(piece.text) && (piece.sep !== '|' || namesOnly) && (!toFile || line.alone);
+  // lee el último argumento del comando anterior), o nada en ella abre un archivo (blind); su salida no sigue
+  // por tubería más que a formateadores de nombres; y si la manda a un archivo, el comando va solo o nada lo
+  // abre. 2>&1 y 2>/dev/null no son archivos: «ls W/.env.prod 2>/dev/null; ls …» se negaba (2026-12-14).
+  const toFile = redirectTargets(cmd.args).some((t) => !SINKS.test(t));
+  const relax = (line.calm || line.blind) && !expands(piece.text) && (piece.sep !== '|' || namesOnly) && (!toFile || line.alone || line.blind);
   const gitSub = cmd.exe === 'git' ? splitGit(cmd.args, dir).sub : '';
-  const hit = namedPaths(cmd.args, relax ? cmd.exe : '', gitSub).map((p) => ({ p, abs: toPath(dir, p) })).find((x) => secretPath(x.abs, project));
+  // El primer token también: «[IO.File]::ReadAllText('.env')», «'.env' | Get-Content» o «<.env cat» no
+  // tienen argumentos, y pasaban (2026-12-14). El mensaje de un commit o de un MR no se abre aunque lleve una
+  // sustitución, que judge juzga aparte: «git commit -m "$(cat <<'EOF' … .env.prod …)"» se negaba.
+  const texted = ['git', 'gh', 'glab'].includes(cmd.exe);
+  const named = [...parts(cmd.raw), ...namedPaths(cmd.args, relax || texted ? cmd.exe : '', gitSub)];
+  const secret = (p, abs) => secretPath(abs, project) || (cmd.exe !== 'git' && globSecret(p, line.dialect || 'bash'));
+  const hit = named.map((p) => ({ p, abs: toPath(dir, p) })).find((x) => secret(x.p, x.abs));
   if (!hit) return null;
-  if (LISTERS.has(cmd.exe) && relax) return null;
+  // La cabecera de un bucle solo nombra: lo que lee va en su cuerpo, por una variable, y con una la línea ya
+  // no está tranquila salvo que nada en ella abra un archivo.
+  if (relax && (lists(cmd.exe, cmd.args) || LOOPS.has(cmd.exe))) return null;
   const shown = maskedFile(hit.abs, project);
   const copy = COPIERS.has(cmd.exe) ? ` Para llevar los .env a un worktree, corre node "${EQUIPAR}" equipar --dir <carpeta del worktree>: los copia del checkout principal sin mostrarlos.` : '';
-  const why = secretPath(hit.abs, project);
+  const why = secret(hit.p, hit.abs);
   return `${cmd.raw} ${hit.p}: ${why}${deniedText(why, shown)}${copy}`;
 }
 
@@ -775,10 +970,17 @@ function judgeForbidden(cmd, dir) {
 
 // ---------- recorrido ----------
 
-function judge(text, dir, depth = 0, dialect = 'bash') {
+// env: el .env que nombra la línea de afuera, para un bash -c o una sustitución, que leen sus variables.
+function judge(text, dir, depth = 0, dialect = 'bash', env = null) {
   let cwd = dir;
   const all = [...pieces(text, dialect)];
-  const line = { calm: !/\$/.test(text) && !expands(text), alone: all.length === 1, readsOnly: readsOnly(all, dir, dialect) };
+  const line = { calm: !liveVar(text, dialect) && !expands(text), alone: all.length === 1, readsOnly: readsOnly(all, dir, dialect), blind: blindLine(all, text, dialect), dialect, env: env || namedEnv(text, dialect) };
+  // Una sustitución de comando corre aunque esté en una asignación, entre comillas dobles o en un heredoc sin
+  // comillas: se juzga como un comando más (2026-12-14: «c=$(cat .env); echo "$c"» pasaba).
+  for (const inner of depth < 3 ? substitutions(text, dialect) : []) {
+    const why = judge(inner, dir, depth + 1, dialect, line.env);
+    if (why) return why;
+  }
   for (let n = 0; n < all.length; n++) {
     const piece = all[n];
     const cmd = command(piece.text, dialect);
@@ -796,11 +998,11 @@ function judge(text, dir, depth = 0, dialect = 'bash') {
     }
     const nested = depth < 3 ? nestedCommand(cmd) : null;
     if (nested) {
-      const why = judge(nested.text, cwd, depth + 1, nested.dialect);
+      const why = judge(nested.text, cwd, depth + 1, nested.dialect, line.env);
       if (why) return why;
       continue;
     }
-    const why = judgeSecrets(cmd, piece, cwd, namesOnly, line) || judgeConfig(cmd, cwd, piece, line) || judgeForbidden(cmd, cwd) || (cmd.exe === 'git' ? judgeGit(cmd.args, cwd) : null);
+    const why = judgeBlind(cmd, piece, cwd, line) || judgeSecrets(cmd, piece, cwd, namesOnly, line) || judgeConfig(cmd, cwd, piece, line) || judgeForbidden(cmd, cwd) || (cmd.exe === 'git' ? judgeGit(cmd.args, cwd) : null);
     if (why) return why;
   }
   return null;

@@ -71,9 +71,10 @@ function unquote(body, quote, dialect, ansi) {
   return body;
 }
 
-// Delimitador de un heredoc que empieza en s[i] === '<'; null si no es heredoc.
+// Delimitador de un heredoc que empieza en s[i] === '<'; null si no es heredoc. Un here-string (<<<) no lo es:
+// sus dos últimos < se leían como un heredoc, y las líneas siguientes quedaban fuera del guard (2026-12-14).
 function heredocAt(s, i) {
-  if (s[i + 1] !== '<' || s[i + 2] === '<') return null;
+  if (s[i - 1] === '<' || s[i + 1] !== '<' || s[i + 2] === '<') return null;
   const m = s.slice(i + 2).match(/^(-?)[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|([A-Za-z_][\w.-]*))/);
   if (!m) return null;
   return { strip: m[1] === '-', delim: m[2] || m[3] || m[4], length: 2 + m[0].length };
@@ -161,6 +162,82 @@ function pieces(command, dialect = 'bash') {
 
 const segments = (command, dialect) => pieces(command, dialect).map((p) => p.text);
 
+// El texto de cada sustitución de comando, esté donde esté: suelta, entre comillas dobles, en una asignación
+// (c=$(cat .env)) o en el cuerpo de un heredoc cuyo delimitador va sin comillas, que bash expande. En bash,
+// $(…), `…`, <(…) y >(…); en PowerShell, $(…). Solo las de afuera: las de adentro salen al partir cada una.
+// 2026-12-14: «c=$(cat .env); echo "$c"» pasaba el guard, porque command() salta las asignaciones.
+function substitutions(command, dialect = 'bash') {
+  const d = dialectOf(dialect);
+  const s = String(command || '').replace(/\r\n/g, '\n');
+  const out = [];
+  if (d === 'cmd') return out;
+  const bash = d === 'bash';
+  // El paréntesis que cierra el que abre antes de s[i]; las comillas de adentro no cuentan.
+  const close = (i) => {
+    let depth = 1;
+    for (let j = i; j < s.length; j++) {
+      const ch = s[j];
+      if (ch === ESCAPE[d]) j++;
+      else if (ch === "'" || ch === '"') j = quoted(s, j, ch, d, false);
+      else if (ch === '(') depth++;
+      else if (ch === ')' && --depth === 0) return j;
+    }
+    return s.length;
+  };
+  // De s[i] a end. body: el cuerpo de un heredoc, donde las comillas no protegen nada.
+  const scan = (i, end, body) => {
+    let dq = false;
+    const pending = [];
+    for (; i < end; i++) {
+      const ch = s[i];
+      const next = s[i + 1];
+      if (ch === ESCAPE[d]) i++;
+      else if (ch === '$' && next === '(' && s[i + 2] === '(' && bash) i = close(i + 3) + 1;
+      else if (ch === '$' && next === '(') {
+        const e = close(i + 2);
+        out.push(s.slice(i + 2, e));
+        i = e;
+      } else if (bash && ch === '`') {
+        let e = i + 1;
+        while (e < end && s[e] !== '`') e += s[e] === '\\' ? 2 : 1;
+        out.push(s.slice(i + 1, e));
+        i = e;
+      } else if (body) continue;
+      else if (ch === '"') dq = !dq;
+      else if (dq) continue;
+      else if (ch === "'") i = quoted(s, i, "'", d, bash && s[i - 1] === '$');
+      else if (bash && (ch === '<' || ch === '>') && next === '(') {
+        const e = close(i + 2);
+        out.push(s.slice(i + 2, e));
+        i = e;
+      } else if (bash && ch === '<' && heredocAt(s, i)) {
+        const h = heredocAt(s, i);
+        pending.push({ ...h, quoted: /^-?[ \t]*['"]/.test(s.slice(i + 2)) });
+        i += h.length - 1;
+      } else if (ch === '\n' && pending.length) {
+        // Los cuerpos de los heredocs que abrió esta línea: sin comillas en el delimitador, se expanden.
+        for (const h of pending.splice(0)) {
+          let j = i + 1;
+          for (;;) {
+            const eol = s.indexOf('\n', j);
+            const stop = eol === -1 ? s.length : eol;
+            const last = (h.strip ? s.slice(j, stop).replace(/^\t+/, '') : s.slice(j, stop)).trim() === h.delim;
+            if (last || eol === -1) {
+              if (!h.quoted) scan(i + 1, last ? j : s.length, true);
+              j = stop;
+              break;
+            }
+            j = eol + 1;
+          }
+          i = j;
+        }
+      }
+    }
+  };
+  scan(0, s.length, false);
+  return out;
+}
+
 const WRAPPERS = new Set(['sudo', 'command', 'env', 'time', 'nohup', 'exec', 'nice', '&', '.']);
 const SHELLS = { bash: ['-c'], sh: ['-c'], zsh: ['-c'], powershell: ['-command', '-c'], pwsh: ['-command', '-c'], cmd: ['/c', '/k'] };
 const DIALECT = { bash: 'bash', sh: 'bash', zsh: 'bash', powershell: 'powershell', pwsh: 'powershell', cmd: 'cmd' };
@@ -195,4 +272,4 @@ function nestedCommand(cmd) {
   return { text: cmd.args.slice(i + 1).join(' '), dialect: DIALECT[cmd.exe] };
 }
 
-module.exports = { tokenize, segments, pieces, command, exeName, nestedCommand };
+module.exports = { tokenize, segments, pieces, substitutions, command, exeName, nestedCommand };

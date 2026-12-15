@@ -64,16 +64,23 @@ function targetsOf(dir, branch) {
 }
 
 // El worktree de una carpeta: lo de su repo de carpeta como cualquier nativo, y después lo que trajo.
+// Los commits de un repo en HEAD suelto ya están commiteados: lo que les falta es una rama, y el motivo da
+// el comando; con ella, salir pasa. Antes mandaba a commitearlos con /arnes:ship --solo-commit, que no
+// servía (2026-12-14, visto al ejecutar la etapa 2).
 function judgeFolder(dir) {
   const own = judgeNative(dir);
   if (own) return own;
-  const lost = (refused) => `no borro este worktree: ${refused.join('; ')}, y se perderían. Commitéalos con /arnes:ship --solo-commit, o sal con action "keep".`;
+  const lost = (r) => {
+    const branch = (r.sueltos || []).map((s) => `git -C "${s.path.split(path.sep).join('/')}" switch -c ${s.branch}-suelto`);
+    const fix = [(r.sinCommitear || !branch.length) && 'Commitéalos con /arnes:ship --solo-commit', branch.length && `${r.sinCommitear ? 'a los sueltos ponles' : 'Ponles'} una rama con ${branch.join(' y ')} y sal otra vez`].filter(Boolean).join('; ');
+    return `no borro este worktree: ${r.refused.join('; ')}, y se perderían. ${fix}, o sal con action "keep".`;
+  };
   const pending = carpeta.dematerialize(dir, { check: true });
-  if (pending.refused.length) return lost(pending.refused);
+  if (pending.refused.length) return lost(pending);
   const app = stopApps(dir);
   if (app) return app;
   const r = carpeta.dematerialize(dir);
-  return r.refused.length ? lost(r.refused) : null;
+  return r.refused.length ? lost(r) : null;
 }
 
 // La timeline de un worktree se va con él: el issue vivió ahí, y su estado queda en el ledger

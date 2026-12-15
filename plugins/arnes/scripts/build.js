@@ -83,6 +83,7 @@ const { envFiles, ngPort, NATIVE_PORTS } = require('./lib/puertos.js');
 const { equipar } = require('./worktree-carpeta.js');
 const ledger = require('./worktree-ledger.js');
 const agentes = require('./lib/agentes.js');
+const { AJUSTE_JS } = require('./lib/configuracion.js');
 
 const namesOf = (w) => [w.name, w.rel].filter((x) => x && x !== '.');
 
@@ -447,8 +448,12 @@ function nativeMap(project) {
 function app(project, wsName, dry) {
   const [ws] = selectWorkspaces(project, [wsName]);
   let cmd = appCommand(ws);
+  // 2026-12-14, H22: api-informes es Maven y falló 8 veces con «decláralo en commands.app». El arnés no
+  // conoce cada stack: el modelo lo propone una vez, y aprobado queda guardado para todas las sesiones.
   if (!cmd) {
-    console.log(`${ws.name}: no sé cómo se levanta: su package.json no trae start:dev, dev ni start; decláralo en commands.app`);
+    // Un repo sin adoptar no tiene manifiesto donde proponerlo (2026-12-14: se caía leyendo ws.manifest).
+    if (!ws.manifest) console.log(`${ws.name}: no sé cómo se levanta, y el repo no está adoptado: /arnes:init lo adopta, y ahí va commands.app`);
+    else console.log(`${ws.name}: no sé cómo se levanta (sin commands.app ni script start:dev, dev o start): propón una vez commands.app con node "${AJUSTE_JS}" propone --archivo "${posix(ws.manifest)}" --detalle "<qué cambia y por qué>"; aprobado, vale para todas las sesiones`);
     return 1;
   }
   // Un worktree sin sus .env no arranca: el arnés se los copia del checkout principal sin mostrarlos,

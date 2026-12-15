@@ -174,3 +174,30 @@ test('usos inválidos → 2', () => {
     assert.equal(build(root, args).status, 2, args.join(' '));
   }
 });
+
+// 2026-12-14, H22: api-informes es Maven, sin package.json; «levanta la app» falló 8 veces con «decláralo en
+// commands.app», y nadie lo declaró. El mensaje dice cómo proponerlo una vez, y aprobado queda para siempre.
+test('app sin commands.app ni script de package.json: propone una vez el ajuste que agrega commands.app', () => {
+  const dir = h.tmp('build-maven');
+  h.repo(dir, { 'pom.xml': '<project/>\n', '.claude/harness.json': h.repoManifest('informes', h.workspace({ name: 'informes', stack: 'java-maven' })) });
+  const r = build(dir, ['app', '--ws', 'informes', '--dry']);
+  assert.equal(r.status, 1, r.stderr);
+  const said = r.stdout.trim();
+  assert.match(said, /^informes: no sé cómo se levanta/);
+  assert.match(said, /propón una vez commands\.app con node ".*\/ajuste\.js" propone --archivo ".*\.claude\/harness\.json" --detalle "<qué cambia y por qué>"/);
+  assert.match(said, /aprobado, vale para todas las sesiones/);
+  assert.doesNotMatch(said, /package\.json no trae/, 'no tiene package.json');
+});
+
+// 2026-12-14, revisión: en una carpeta, un repo sin manifiesto no tiene a qué proponerle commands.app, y el
+// mensaje nuevo se caía leyendo su manifiesto (TypeError). Lo primero es adoptarlo.
+test('app en un repo de la carpeta sin adoptar: dice que se adopta primero, sin caerse', () => {
+  const root = h.tmp('build-sin-adoptar');
+  h.repo(path.join(root, 'api'), { '.claude/harness.json': h.repoManifest('api', h.workspace({ name: 'api' })), 'src/a.ts': 'a\n' });
+  h.repo(path.join(root, 'informes'), { 'pom.xml': '<project/>\n' });
+  h.write(root, '.claude/harness.json', h.manifestJson({ version: 1, name: 'carpeta', repos: [{ path: 'api' }, { path: 'informes' }] }));
+  const r = build(root, ['app', '--ws', 'informes', '--dry']);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.doesNotMatch(r.stderr, /TypeError/);
+  assert.match(r.stdout.trim(), /^informes: no sé cómo se levanta, y el repo no está adoptado: \/arnes:init lo adopta, y ahí va commands\.app$/);
+});

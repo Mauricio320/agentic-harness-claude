@@ -332,7 +332,9 @@ function dematerialize(dir, { force = false, check = false } = {}) {
   // niega igual, y con force se pierden igual (2026-12-14).
   const dirty = live.map((e) => [e, dirtyOf(e), fs.existsSync(e.path) && rescate.loose(e.path)]).filter(([, d, c]) => d.length || c);
   const what = (d, c) => [d.length && `${d.length} archivo(s) sin commitear (${short(d)})`, c && rescate.LOOSE.replace(/^tiene /, '')].filter(Boolean).join(' y ');
-  if (dirty.length && !force) return { refused: dirty.map(([e, d, c]) => `${path.basename(e.repo)} tiene ${what(d, c)}`), lines: [] };
+  // sueltos: los repos con commits en HEAD suelto, con su carpeta y la rama del issue, para que el motivo de
+  // ExitWorktree diga cómo ponerles una rama (2026-12-14).
+  if (dirty.length && !force) return { refused: dirty.map(([e, d, c]) => `${path.basename(e.repo)} tiene ${what(d, c)}`), lines: [], sinCommitear: dirty.some(([, d]) => d.length), sueltos: dirty.filter(([, , c]) => c).map(([e]) => ({ path: e.path, branch: e.branch })) };
   if (check) return { refused: [], lines: [] };
   const refused = [];
   const out = [];
