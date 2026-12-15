@@ -16,7 +16,7 @@ Quien ejecuta actualiza la columna Estado al empezar y al cerrar cada etapa: `pe
 | 2 | La limpieza de worktrees funciona sola | 0.9.1 | `feature/0.9.1-limpieza-sola` | leer la lista del cierre en modo mirar | commiteada en local el 2026-12-14; la rama sale de la de la etapa 1, que no está en `main` |
 | 6 | Cada quien elige el modelo y el esfuerzo de sus agentes | 0.9.2 | `feature/0.9.2-agentes-a-gusto` | nada | commiteada en local el 2026-12-14; pedida ese día |
 | 3 | Lo chico sin trabas | 0.9.3 | `feature/0.9.3-lo-chico` | las decisiones D5 y D6 | commiteada en local el 2026-12-14, sin el paso 3.9 |
-| 4 | Varias sesiones a la vez: app de escritorio y puertos | 0.9.4 | `feature/0.9.4-varias-sesiones` | dos ensayos en la app de escritorio | pendiente |
+| 4 | Varias sesiones a la vez: app de escritorio y puertos | 0.9.4 | `feature/0.9.4-varias-sesiones` | dos ensayos en la app de escritorio y la decisión D7 | commiteada en local el 2026-12-15 con 4.1, 4.2 y 4.5; 4.3 y 4.4 esperan los ensayos |
 | 5 | El verde dice algo de las pruebas | 0.10.0 | `feature/0.10.0-pruebas` | nada | pendiente |
 
 Por qué este orden:
@@ -72,6 +72,7 @@ Si la persona no dijo otra cosa antes de que empiece la etapa, vale la recomenda
 | D4 | 5 | Un ejemplo del plan que nadie pudo correr, ¿frena la entrega en zonas de riesgo? | No. Ya sale en la pregunta del push, y frenar obligaría a la persona a correrlo ella para destrabar la entrega. |
 | D5 | 3 | Al subir con MR, ship borra el plan, los informes, los reportes de la revisión, las fotos de typecheck y los logs de la app (H20, comprobado). ¿Se conserva algo? | Dejarlo como está. El MR lleva los criterios y la evidencia, y el worktree se borra igual al salir. Quedan la línea de tiempo, la marca de revisión, la bandera, la evidencia de los ejemplos y el registro del pedido. |
 | D6 | 3 | ¿Entra el paso 3.9, que init haga él mismo el commit de lo que crea al adoptar un proyecto? | Sí, en una ronda aparte: cambia lo que el arnés commitea por su cuenta. |
+| D7 | 4 | Un puerto escrito en el comando de la app (`-p 3000`, `--port 3000`), ¿lo trata el arnés como puerto propio del workspace y lo corre en cada worktree, como ya hace con `ng serve`? | No por ahora: depende de que cada herramienta tome el último valor repetido. Primero el ajuste del manifiesto de informes-front (§8), que lo resuelve sin tocar el arnés. |
 
 ## 3. Etapa 1 (0.9.0): el arnés no ensucia el `harness.json` versionado
 
@@ -396,6 +397,56 @@ Las dos primeras piden una sesión en la app de escritorio, en una carpeta de pr
 
 **Paso 4.5 Puertos** (H23). Solo si C dijo que el arreglo es del arnés. Si es del manifiesto de informes-front, pasa a §8 como tarea de ese proyecto.
 
+### Resultado (2026-12-15)
+
+- Hecha en la rama `feature/0.9.4-varias-sesiones`, sin los pasos 4.3 y 4.4, que esperan los ensayos A y B. Suite: 737 tests en verde (eran 726). La sesión que construía esta etapa se cortó a mitad; otro agente revisó lo que quedó escrito, lo completó y rehízo la comprobación C.
+- 4.1: `PROTOCOL` dice que al lanzar otra sesión no se le pide worktree, y pasó de 1553 a 1550 caracteres acortando los puntos 3, 4 y 5 sin perder reglas.
+- 4.2: al aprobar el plan (`issue-branch.js` `renameNative`, `worktree-carpeta.js` `renameRepos`), la rama de cada repo traído pasa al nombre del plan. No se renombra una rama que ya está en origin, ni si el nombre nuevo existe, ni si la usa otro pedido sin cerrar; cada caso lo dice en una línea. `recover` trae los repos en la rama del registro, no en el nombre viejo.
+- Comprobación C, `Resultado:` el 3000 sale de `informes-front/package.json`, cuyo script `dev` es `next dev --experimental-https -p 3000`. El arnés corre las variables `*PORT` de los `.env`, no un puerto escrito en el comando, y ese `-p` le gana a cualquier `PORT` del entorno: cada worktree intenta levantar Next en el 3000. El front llega al back por `API_URL`, con `http://127.0.0.1:8086` por defecto (`next.config.ts`); si el `.env` de api-informes no declara `PDV_API_PORT`, el arnés no sabe de ese puerto y el front del worktree sigue en el 8086, que es el del checkout principal. No se abrió ningún `.env` para confirmarlo: se ve en la línea «puertos de este worktree» del arranque. El 3312 no es el back: es el túnel de base de datos, que se comparte a propósito.
+- 4.5, lo que era del arnés: un repo traído después que otro dejaba la URL del back en el puerto del checkout principal, porque los puertos se corrían una vez por archivo copiado. Ahora las copias ya corridas siguen los puertos del recién llegado (`lib/puertos.js` `followPorts`), sin mover dos veces el mismo, y el puerto de `ng serve` se corre también para un client traído después.
+- Lo que no es del arnés va a §8: el ajuste del manifiesto de informes-front y el de api-informes.
+- Por error, una búsqueda del agente sobre informes-front mostró la primera línea de tres archivos `.env.public.*`: una URL hacia hosts internos, sin credenciales. No se abrió más.
+
+### Los dos ensayos en la app de escritorio
+
+Ensayo A, si el arnés ve el lanzamiento de sesiones. Unos diez minutos.
+
+1. Crea una carpeta de prueba con un repo: `mkdir C:\ensayo-a`, y adentro `git init`, un `README.md` y un commit.
+2. Crea `C:\ensayo-a\ensayo-a.js`, que anota cada herramienta en `ensayo-a.log` y, con el argumento `cambia`, le quita `use_worktree` al lanzamiento:
+
+```js
+const fs = require('fs'), path = require('path');
+let s = '';
+process.stdin.on('data', (d) => (s += d)).on('end', () => {
+  let j = {};
+  try { j = JSON.parse(s); } catch {}
+  fs.appendFileSync(path.join(__dirname, 'ensayo-a.log'), JSON.stringify({ at: new Date().toISOString(), tool: j.tool_name, input: j.tool_input, cwd: j.cwd }) + '\n');
+  if (process.argv[2] === 'cambia' && /start_session$/.test(j.tool_name || '') && j.tool_input && j.tool_input.use_worktree) {
+    process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: 'ensayo A: sin use_worktree', updatedInput: { ...j.tool_input, use_worktree: false } } }));
+  }
+});
+```
+
+3. Crea `C:\ensayo-a\.claude\settings.local.json`. No toca el plugin instalado:
+
+```json
+{ "hooks": { "PreToolUse": [ { "matcher": "*", "hooks": [ { "type": "command", "command": "node \"C:/ensayo-a/ensayo-a.js\"" } ] } ] } }
+```
+
+4. En la app de escritorio, con el interruptor Worktree apagado, abre una sesión en esa carpeta y pídele: «Lanza otra sesión en esta misma carpeta con use_worktree en true, con el mensaje "di hola"». Después: «Lanza otra sin use_worktree, con el mismo mensaje».
+5. Abre `C:\ensayo-a\ensayo-a.log`. Si hay líneas de otras herramientas (Bash, Read) y ninguna cuyo `tool` termine en `start_session`, los hooks no corren sobre esa herramienta: A dice que no, y queda solo la línea del protocolo. Si aparece, anota el nombre exacto y si `input` trae `use_worktree`.
+6. Si apareció: agrega ` cambia` al final del comando de `settings.local.json`, dentro de las comillas y después de la ruta del `.js`. Abre una sesión nueva, porque los hooks se leen al arrancar, y vuelve a pedir la de `use_worktree` en true. Debería salir un pedido de permiso con el argumento cambiado; apruébalo. En la sesión hija pide `git branch --show-current`: si dice `master` y no apareció una carpeta nueva en `.claude\worktrees`, `updatedInput` sirve. Si nace igual en un worktree, no sirve para esa herramienta.
+7. Borra la carpeta.
+
+Ensayo B, qué pasa al reanudar.
+
+1. En un proyecto de juguete con la versión nueva del arnés, una sesión lanza a otra sin `use_worktree`. En la hija pide un cambio de código chico, para que el arnés abra su worktree, y espera a que diga «esta sesión ahora trabaja en el worktree <nombre>».
+2. Antes de cerrar, copia aparte tres archivos: el registro de la hija en la app (`%LOCALAPPDATA%\Claude-Data\claude_*\claude-code-sessions\…\local_<id>.json`, campos `cwd`, `originCwd`, `enteredWorktree` y `worktreePath`); `%TEMP%\arnes-sesiones\<session_id>.json`; y `<carpeta>\.claude\worktrees\<nombre>\.tmp\harness\sessions\<session_id>.json`.
+3. Cierra la hija y reanúdala desde el panel. Primer mensaje: «corre pwd y nada más».
+4. Mira dónde corrió el arranque de la reanudación: busca `.tmp\harness\informes\sesion-actual.md` en la carpeta del proyecto y en el worktree. El que diga «Arrancó: … (resume)» muestra en «Carpeta:» dónde corrió.
+5. Pídele que agregue una línea a un archivo de un repo dentro del worktree. Anota si Edit pasa o si la app lo niega con «is inside another session's worktree», y cuántos EnterWorktree necesitó para volver.
+6. Vuelve a copiar `local_<id>.json` y compara `enteredWorktree` y `cwd` con lo de antes de cerrar.
+
 ### Listo cuando
 
 - Una sesión nacida en un worktree de la app entrega con una rama que lleva el nombre del pedido.
@@ -496,7 +547,8 @@ Cada una con el sí de la persona, en una sesión del proyecto.
 
 - renova365, después de la etapa 1: proponer el ajuste `defaultBranch: develop` en api y revisar client; los PR van a develop y el manifiesto dice main (H7). El `stash@{0}` de api («harness local antes de la promocion») es de la persona y guarda ese ajuste viejo: no se toca; se le dice que ya no hace falta.
 - renova365 y academico, después de la etapa 2: correr el cierre en modo mirar y presentarle qué se cierra solo y qué pide su decisión. Hay rescates con trabajo de verdad que no se borran sin ella: en renova365, `bitacora-auditoria-cuentas-pagar` (29 archivos en api y 14 en client), `menu-lateral-grupo-gestion` (22 y 2), `correccion-datos-facturas-divididas` (19 y 1), `eliminar-documento-soporte-ya` (2) y `generar-documento-soporte-desde-2` (2 y 1).
-- academico, después de la etapa 3: el ajuste de `commands.app` y `specPattern` en api-informes (H22).
+- academico, después de la etapa 3: el ajuste de `commands.app` y `specPattern` en api-informes (H22). El comando que da su README es `java -Dpdv.pdf.renderer=apps/renderer-pdf/target/renderer-pdf-0.1.0-SNAPSHOT.jar -jar apps/reports-api/target/reports-api-0.1.0-SNAPSHOT.jar`; confirmar además que su `.env` declara `PDV_API_PORT`, para que el arnés lo corra en cada worktree.
+- academico, después de la etapa 4 (H23): en informes-front, proponer `commands.app` con `pnpm exec next dev --experimental-https`, sin `-p`, y `PORT=3000` en su `.env` y su `.env.example`. En el checkout principal Next sigue en el 3000; en un worktree el arnés lo corre y lo pasa en el entorno, y la URL del portal en api-informes lo sigue.
 - renova365, después de la etapa 5: el ajuste del comando de specs relacionados en api. En client, medir cuánto tarda la suite completa de Karma antes de proponer `sharedPaths`.
 - renova365, cuando la persona quiera: proponer zonas de riesgo por carpeta para el cálculo de nómina. El manifiesto de api tiene 309 `riskPaths`, 11 con patrón; 73 son de nómina, casi todas de alcance por empresa, y ninguna cubre `calcular-liquidacion`, `incapacidad.calculator` ni `envio-documento-nomina`.
 - Fuera del arnés, para que la persona lo sepa: mientras el CI de un proyecto no corra y sus ramas no estén protegidas, que es el caso de renova365 hoy, la verificación del arnés solo existe en la máquina de quien la corrió.

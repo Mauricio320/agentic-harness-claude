@@ -10,7 +10,7 @@
 // cuándo.
 
 const { spawnSync } = require('child_process');
-const { git, lines } = require('./exec.js');
+const { git, lines, firstLine } = require('./exec.js');
 
 function refExists(dir, ref) {
   return git(dir, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]).status === 0;
@@ -58,6 +58,21 @@ function manifestElsewhere(dir) {
   return { branch, remotes: refs.filter((_, i) => / blob \d+$/.test(out[i] || '')) };
 }
 
+// Renombra una rama local que todavía no se subió: from pasa a to con git branch -m, también si está
+// abierta en un worktree. No la toca si ya está en origin o tiene upstream (quedaría colgada la que se
+// subió), si to ya existe o no es un nombre válido. Lo usan issue-branch.js renameNative, en el worktree
+// nativo de un repo solo, y worktree-carpeta.js renameRepos, en los repos traídos a uno de carpeta
+// (2026-12-14). → null si la renombró, o la línea que dice por qué se queda
+function renameLocal(dir, from, to) {
+  if (git(dir, ['check-ref-format', '--branch', to]).status !== 0) return `la rama ${from} se queda: "${to}" no es un nombre de rama válido`;
+  if (refExists(dir, `refs/remotes/origin/${from}`) || git(dir, ['rev-parse', '--abbrev-ref', `${from}@{upstream}`]).status === 0) {
+    return `la rama ${from} ya está en origin; no la renombro a ${to}, para no dejar colgada la que se subió`;
+  }
+  if (refExists(dir, `refs/heads/${to}`)) return `la rama ${from} se queda: ${to} ya existe en el repo`;
+  const r = git(dir, ['branch', '-m', from, to]);
+  return r.status === 0 ? null : `la rama ${from} se queda: git no la renombró (${firstLine(r.stderr)})`;
+}
+
 function missingManifest(name, where) {
   const n = where.remotes.length;
   const hint = n ? `; ${where.remotes.slice(0, 3).join(', ')}${n > 3 ? ` y ${n - 3} más` : ''} ${n > 1 ? 'lo traen' : 'lo trae'}, y /arnes:init va a adoptar desde cero aquí, en ${where.branch}` : '';
@@ -75,4 +90,4 @@ function adoptionElsewhere(dir, name, where) {
   return `${name} está en ${where.branch}, sin la configuración del arnés; ${pick.ref} sí la trae${who}. No me cambio a esa rama: adopto desde cero aquí, en ${where.branch}, porque la adopción tiene que salir de main.`;
 }
 
-module.exports = { refExists, mergeTargets, targetBranch, unmerged, manifestElsewhere, missingManifest, adoptionElsewhere };
+module.exports = { refExists, mergeTargets, targetBranch, unmerged, renameLocal, manifestElsewhere, missingManifest, adoptionElsewhere };

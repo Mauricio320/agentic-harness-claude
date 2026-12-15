@@ -126,6 +126,18 @@ test('el protocolo dice que lo aprobado vale sin tocar el archivo, y no que el a
   assert.doesNotMatch(t, /la lleva a cada worktree|la trae de vuelta/);
 });
 
+// 00bc2ebe, bfbe00f5 y 209155c4 (2026-12): una sesión lanzó a otra con use_worktree y la hija nació en un
+// worktree de la app con nombre al azar; la rama del pedido salió feature/loving-neumann-a3ef72. El
+// worktree del pedido lo abre el arnés. El protocolo lo lee el modelo en cada arranque: no crece.
+test('el protocolo dice que al lanzar otra sesión no se pide worktree, sin crecer', () => {
+  const { PROTOCOL } = require('../scripts/hooks/session-start.js');
+  const t = text(start(folder().root));
+  assert.match(t, /^2\. .* Su worktree lo abre el arnés: al lanzar otra sesión, no le pidas worktree \(use_worktree\)\.$/m);
+  // Al acortar el 3 no se pierde el «solo si»: la marca la escribe la verificación solo si todo pasa.
+  assert.match(t, /^3\. .* la escribe ella solo si todo pasa, nunca a mano\.$/m);
+  assert.ok(PROTOCOL.join('\n').length <= 1553, `el protocolo mide ${PROTOCOL.join('\n').length}; medía 1553 antes de la línea`);
+});
+
 // renova365, 2026-11-17 y 18: el api traía allowedExceptions en main, y cada worktree nuevo nacía con
 // el arnés apagado. Un campo de más se dice en una línea, y el arnés corre con lo que sí conoce.
 test('con un campo que el arnés no conoce arranca igual, y lo dice en una línea con el repo y el campo', () => {

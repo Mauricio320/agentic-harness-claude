@@ -61,13 +61,18 @@ const DECISIONS = 5;
 
 // Qué pasa, qué sigue y qué le toca a la persona (principio 7 de docs/PLAN.md §2): sin rutas ni
 // nombres de scripts, y con el nombre de una skill solo cuando la persona tiene que escribirla.
+// La última frase del 2 (2026-12-14, H13): en 00bc2ebe, bfbe00f5 y 209155c4 una sesión lanzó a otra con
+// use_worktree, la hija nació en un worktree de la app con nombre al azar y la rama del pedido salió
+// feature/loving-neumann-a3ef72. El protocolo no crece: para hacerle lugar se acortaron el 2, el 3, el 4
+// y el 5 sin cambiar lo que dicen (medía 1553 caracteres y mide 1550). Del 5 se fue «Con la
+// configuración»: el protocolo solo sale en un proyecto con configuración, y ahí vale siempre.
 const PROTOCOL = [
   'Protocolo del arnés:',
   '1. Manda la configuración de cada repo: sus comandos, sus rutas de riesgo y lo prohibido. No inventes comandos que no estén ahí. Lo aprobado vale encima del archivo, en el checkout y sus worktrees, sin tocarlo ni pedirle git a la persona.',
-  '2. Un pedido que cambia código empieza por el plan, que aprueba la persona; sin plan aprobado no se puede escribir código. Para un cambio mínimo, la persona escribe /arnes:plan --trivial.',
-  '3. La verificación va antes de entregar, no después de cada retoque: mientras la persona itera, el turno cierra sin ella. La marca de verificación la escribe la verificación solo si todo pasa, nunca a mano.',
-  '4. Un commit exige la verificación vigente de su workspace: el mismo commit de base, el mismo contenido de los archivos y la misma configuración, sin vencer por tiempo.',
-  '5. Se niega siempre: git reset --hard, push forzado, clean -f, borrar una rama o un worktree con commits sin integrar, y leer secretos (.env, llaves). Con la configuración, además: lo prohibido del workspace y un git add masivo con .env o logs.',
+  '2. Un pedido que cambia código empieza por el plan, que aprueba la persona; sin plan aprobado no se escribe código. Para un cambio mínimo, la persona escribe /arnes:plan --trivial. Su worktree lo abre el arnés: al lanzar otra sesión, no le pidas worktree (use_worktree).',
+  '3. La verificación va antes de entregar, no después de cada retoque: mientras la persona itera, el turno cierra sin ella. Su marca la escribe ella solo si todo pasa, nunca a mano.',
+  '4. Un commit exige la verificación vigente de su workspace: misma base, mismo contenido y misma configuración; no vence por tiempo.',
+  '5. Se niega siempre: git reset --hard, push forzado, clean -f, borrar una rama o un worktree con commits sin integrar, y leer secretos (.env, llaves). Además, lo prohibido del workspace y un git add masivo con .env o logs.',
   '6. Antes de entregar, revisa el cambio; si toca rutas de riesgo, va REVISIÓN HUMANA OBLIGATORIA. Los worktrees del issue con commits los integra la persona con /arnes:worktree integrate <slug>, y entrega con /arnes:ship.',
   '7. Verde significa que cumple convenciones y compila/testea; nunca que sea correcto en el negocio. Se dice una vez por corrida.',
   '8. Responde en el idioma del pedido de la persona, también en los resúmenes y al cerrar un turno; si todavía no hay pedido, en español.',

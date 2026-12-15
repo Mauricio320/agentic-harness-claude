@@ -16,7 +16,9 @@
 //   create [--nombre <slug>] [--desde-otra]
 //           dentro de un worktree nativo: materializa los repos del plan si es el de una carpeta (worktree-carpeta.js),
 //           en un repo solo renombra worktree-<nombre> a la rama del issue si no se subió (renameNative,
-//           que también corre plan-state.js al aprobar) y anota la rama del worktree; no crea otra.
+//           que también corre plan-state.js al aprobar) y anota la rama del worktree; no crea otra. En
+//           el de una carpeta que no nombró el arnés (la app de escritorio), la rama de cada repo traído
+//           pasa al nombre del plan, con las mismas condiciones.
 //           En el checkout, en la rama por defecto: la adelanta a origin/<defaultBranch> solo con el
 //           árbol limpio y si el avance es fast-forward, y crea la rama del issue; con cambios sin
 //           commitear la crea igual, porque git se los lleva, pero no adelanta la por defecto y lo dice.
@@ -46,46 +48,57 @@ const path = require('path');
 const { parseArgs } = require('util');
 const { requireProject, loadProject, posix } = require('./lib/manifest.js');
 const { git, lines, firstLine, help, die } = require('./lib/exec.js');
-const { refExists, mergeTargets, targetBranch } = require('./lib/branches.js');
+const { refExists, mergeTargets, targetBranch, renameLocal } = require('./lib/branches.js');
 const { append } = require('./lib/timeline.js');
 const { nativeWorktree, nativeRoot, DIR } = require('./lib/worktree-nativo.js');
 const { planPath, readPlan: planText, slugOf, planWorkspaces } = require('./lib/plan.js');
 const issues = require('./lib/issues.js');
 const { fetchOrigin } = require('./lib/fetch.js');
-const { materialize } = require('./worktree-carpeta.js');
+const { materialize, renameRepos } = require('./worktree-carpeta.js');
 
 const branchOf = (ws) => git(ws.gitRoot, ['rev-parse', '--abbrev-ref', 'HEAD']).stdout.trim();
 
 // La rama del issue para el worktree nativo w de un repo solo, si todavía tiene la que le pone Claude
 // Code (worktree-<nombre>): el prefijo de integration y el nombre del worktree, como en una carpeta
-// (worktree-carpeta.js branchName). → el nombre, o null si no hay que renombrar
-const renameTarget = (project, w) =>
-  project.kind !== 'folder' && w && w.branch && w.branch.startsWith('worktree-') ? `${(project.integration && project.integration.branchPrefix) || ''}${w.name}` : null;
+// (worktree-carpeta.js branchName). En una carpeta cuyo worktree no nombró el arnés (su rama no es
+// worktree-<nombre>: la app de escritorio le pone claude/<nombre al azar>), la del plan, como en el
+// checkout (nameOf): el nombre del worktree no dice nada del pedido (2026-12-14, H13: salió
+// feature/loving-neumann-a3ef72). Con current, la rama de un repo traído: solo si todavía es la del nombre
+// del worktree, porque se renombra una vez. → el nombre, o null si no hay que renombrar
+const renameTarget = (project, w, current = null) => {
+  if (!w) return null;
+  const prefix = (project.integration && project.integration.branchPrefix) || '';
+  if (project.kind !== 'folder') return w.branch && w.branch.startsWith('worktree-') ? `${prefix}${w.name}` : null;
+  const plan = (w.branch || '').startsWith('worktree-') || (current && current !== `${prefix}${w.name}`) ? null : planText(project);
+  return plan ? nameOf(project, plan) : null;
+};
 
 // En un worktree nativo de Claude Code, la rama del issue es la del worktree (en un repo solo, con el
 // nombre del issue desde que se aprueba el plan; en una carpeta, la de cada repo traído): plan no crea
-// otra ni pregunta, solo lo dice. → la línea, o null fuera de uno
-function nativeLine(project, ws) {
+// otra ni pregunta, solo lo dice. Con approved, después de intentar el renombre: lo que quedó es la rama
+// del issue, aunque se haya quedado con el nombre viejo. → la línea, o null fuera de uno
+function nativeLine(project, ws, approved = false) {
   const w = nativeRoot(project) || nativeWorktree(ws.gitRoot);
   if (!w) return null;
-  const to = renameTarget(project, w);
-  return `${ws.name}: estás en el worktree ${w.name}, en la rama ${branchOf(ws)}${to ? `; al aprobar pasa a ${to}, que es la rama del issue` : ': esa es la rama del issue'}; no creo otra`;
+  const now = branchOf(ws);
+  const to = !approved && renameTarget(project, w, now);
+  return `${ws.name}: estás en el worktree ${w.name}, en la rama ${now}${to && to !== now ? `; al aprobar pasa a ${to}, que es la rama del issue` : ': esa es la rama del issue'}; no creo otra`;
 }
 
 // Al aprobar, en un repo solo: la rama worktree-<nombre> pasa a la del issue con git branch -m, y el
 // registro del issue la sigue. Solo antes de subirla: si ya está en origin o tiene upstream, no se
-// renombra; tampoco si la otra ya existe. → la línea que lo dice, o null si no había nada que hacer
+// renombra; tampoco si la otra ya existe (lib/branches.js renameLocal), ni si la anota otro pedido sin
+// cerrar (lib/issues.js holder, 2026-12-15). En una carpeta, lo mismo en cada
+// repo traído (worktree-carpeta.js renameRepos). → la línea que lo dice (una por repo en una carpeta), o
+// null si no había nada que hacer
 function renameNative(project, w = nativeRoot(project)) {
   const to = renameTarget(project, w);
   if (!to || to === w.branch) return null;
+  if (project.kind === 'folder') return renameRepos(w.path, to).join('\n') || null;
   const from = w.branch;
-  if (git(w.path, ['check-ref-format', '--branch', to]).status !== 0) return `la rama ${from} se queda: "${to}" no es un nombre de rama válido`;
-  if (refExists(w.path, `refs/remotes/origin/${from}`) || git(w.path, ['rev-parse', '--abbrev-ref', `${from}@{upstream}`]).status === 0) {
-    return `la rama ${from} ya está en origin; no la renombro a ${to}, para no dejar colgada la que se subió`;
-  }
-  if (refExists(w.path, `refs/heads/${to}`)) return `la rama ${from} se queda: ${to} ya existe en el repo`;
-  const r = git(w.path, ['branch', '-m', from, to]);
-  if (r.status !== 0) return `la rama ${from} se queda: git no la renombró (${firstLine(r.stderr)})`;
+  const other = issues.holder(project, w.main, from);
+  const why = other ? `la rama ${from} se queda: la usa también el pedido ${other}, que no se cerró` : renameLocal(w.path, from, to);
+  if (why) return why;
   w.branch = to;
   issues.renameBranch(project, from, to);
   return `la rama del worktree pasa de ${from} a ${to}, la rama del issue; todavía no se subió`;
@@ -161,7 +174,7 @@ function check(project) {
   const w = nativeRoot(project);
   if (w) {
     for (const ws of wss) console.log(nativeLine(project, ws));
-    console.log(`rama del issue: ${wss.map((ws) => renameTarget(project, w) || branchOf(ws)).filter((b, i, a) => a.indexOf(b) === i).join(', ')}`);
+    console.log(`rama del issue: ${wss.map((ws) => renameTarget(project, w, branchOf(ws)) || branchOf(ws)).filter((b, i, a) => a.indexOf(b) === i).join(', ')}`);
     return 0;
   }
   const route = worktreeRoute(project);
@@ -208,7 +221,7 @@ function enterNative(project, w, say = console.log) {
   }
   const plan = readPlan(project);
   const here = workspaces(project, plan).map((ws) => {
-    say(nativeLine(project, ws));
+    say(nativeLine(project, ws, true));
     return `${branchOf(ws)} en ${ws.name}`;
   });
   notePlan(project, `${here.join(', ')}: la del worktree nativo de Claude Code`);

@@ -600,3 +600,136 @@ test('con la entrega push y targetBranch, cada repo llega al worktree desde orig
     assert.equal(head(path.join(wt, name)), head(path.join(root, name), 'origin/feature/base-main'));
   }
 });
+
+// 00bc2ebe, bfbe00f5 y 209155c4 (2026-12): la sesión nació en un worktree de la app de escritorio, con
+// nombre al azar y rama claude/<nombre>, y la rama del pedido en cada repo traído salió
+// feature/loving-neumann-a3ef72. Desde 2026-12-14, al aprobar el plan pasa al nombre del plan.
+const PLAN_TALLERES = '# Plan: Talleres\n\n## Workspaces y orden\n1. api\n2. web\n';
+const approve = (wt) => {
+  h.write(wt, '.tmp/harness/plan.md', PLAN_TALLERES);
+  for (const e of [{ event: 'start', stage: 'plan' }, { event: 'end', stage: 'plan', result: 'ok' }, h.answer()]) tl.append(wt, e);
+  return h.run('plan-state.js', ['approve'], { cwd: wt });
+};
+const branchAt = (dir) => h.git(dir, 'rev-parse', '--abbrev-ref', 'HEAD');
+
+test('en un worktree de carpeta que abrió la app, al aprobar el plan la rama de cada repo traído pasa al nombre del plan, y la siguen materializado.json y el registro', () => {
+  const root = folder();
+  const wt = h.nativeWorktree(root, 'loving-neumann-a3ef72', 'claude/loving-neumann-a3ef72');
+  start(wt);
+  for (const name of ['api', 'web']) assert.equal(branchAt(path.join(wt, name)), 'feature/loving-neumann-a3ef72');
+  const r = approve(wt);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  for (const name of ['api', 'web']) {
+    assert.match(r.stdout, new RegExp(`^${name}: la rama pasa de feature/loving-neumann-a3ef72 a feature/talleres, la rama del issue; todavía no se subió$`, 'm'));
+    assert.equal(branchAt(path.join(wt, name)), 'feature/talleres');
+    assert.equal(h.git(path.join(root, name), 'branch', '--list', 'feature/loving-neumann-a3ef72'), '', `${name}: la rama vieja no queda`);
+  }
+  assert.match(r.stdout, /^rama: feature\/talleres en api, feature\/talleres en web$/m);
+  const state = JSON.parse(fs.readFileSync(path.join(wt, '.tmp', 'harness', 'materializado.json'), 'utf8'));
+  assert.deepEqual(state.repos.map((e) => e.branch), ['feature/talleres', 'feature/talleres']);
+  const rec = JSON.parse(fs.readFileSync(path.join(root, '.tmp', 'harness', 'issues', 'talleres.json'), 'utf8'));
+  assert.deepEqual(rec.branches.map((b) => b.branch), ['feature/talleres', 'feature/talleres'], 'el registro no guarda la rama vieja');
+  assert.match(fs.readFileSync(path.join(wt, '.tmp', 'harness', 'plan.md'), 'utf8'), /^Rama: feature\/talleres en api, feature\/talleres en web: la del worktree nativo de Claude Code$/m);
+  assert.doesNotMatch(start(wt), /lo traje|pasa de/, 'al reanudar no trae ni renombra nada');
+  const again = h.run('issue-branch.js', ['create'], { cwd: wt });
+  assert.equal(again.status, 0, again.stdout + again.stderr);
+  assert.doesNotMatch(again.stdout, /pasa de|se queda/, 'ya tiene el nombre: nada que renombrar');
+  h.write(wt, '.tmp/harness/plan.md', '# Plan: Otro pedido\n\n## Workspaces y orden\n1. api\n');
+  const next = h.run('issue-branch.js', ['check'], { cwd: wt });
+  assert.match(next.stdout, /^api: estás en el worktree loving-neumann-a3ef72, en la rama feature\/talleres: esa es la rama del issue; no creo otra$/m, 'un pedido siguiente en el mismo worktree no vuelve a renombrar');
+  assert.match(next.stdout, /^rama del issue: feature\/talleres$/m);
+});
+
+// H23 (academico, 2026-12): el front del worktree habló con el back del checkout principal. Una causa que
+// tiene el arnés, reproducida el 2026-12-14: los puertos se corren una vez por archivo copiado, y la URL
+// del back en el .env del front solo se corría si los dos llegaban en la misma vuelta. Un repo traído
+// después (un plan que nombraba solo uno, recover, materialize --repo) dejaba la URL en el puerto del
+// principal.
+test('un repo traído después que otro: el front de aquí sigue hablando con el back de aquí, en los dos órdenes', () => {
+  for (const [first, then] of [['web', 'api'], ['api', 'web']]) {
+    const root = folder();
+    const wt = h.nativeWorktree(root, `tarde-${first}`);
+    h.write(wt, '.tmp/harness/plan.md', `# Plan: Solo ${first}\n\n## Workspaces y orden\n1. ${first}\n`);
+    start(wt);
+    assert.ok(!fs.existsSync(path.join(wt, then)), `${then} todavía no está`);
+    const r = h.run('worktree-carpeta.js', ['materialize', '--repo', then], { cwd: wt });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.equal(fs.readFileSync(path.join(wt, 'api', '.env'), 'utf8'), 'PORT=3013\nDB_PORT=3306\n', `${first} primero`);
+    assert.equal(fs.readFileSync(path.join(wt, 'web', '.env'), 'utf8'), 'PORT=3010\nAPI_URL=http://localhost:3013/api\n', `${first} primero: el front de aquí habla con el back de aquí`);
+    assert.match(r.stdout, /puertos de este worktree: .*api 3003 → 3013/);
+    h.run('worktree-carpeta.js', ['materialize', '--repo', then], { cwd: wt });
+    assert.equal(fs.readFileSync(path.join(wt, 'web', '.env'), 'utf8'), 'PORT=3010\nAPI_URL=http://localhost:3013/api\n', 'otra vuelta no corre nada dos veces');
+  }
+});
+
+test('en un worktree de carpeta que abrió el arnés (worktree-<nombre>), aprobar no cambia la rama de los repos traídos', () => {
+  const root = folder();
+  const wt = h.nativeWorktree(root, 'cobros');
+  start(wt);
+  const r = approve(wt);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.doesNotMatch(r.stdout, /pasa de|se queda|no la renombro/);
+  for (const name of ['api', 'web']) assert.equal(branchAt(path.join(wt, name)), 'feature/cobros', 'el nombre lo eligió el arnés al abrirlo');
+});
+
+// Revisión de la etapa 4 (2026-12-15): el puerto de ng serve se sumaba al mapa solo la primera vez. Un
+// client Angular traído después que la api (un plan que nombraba solo la api, y después materialize
+// --repo) quedaba en 4200, chocando con el del principal, y el CORS de la api de aquí apuntaba al de allá.
+test('un client Angular traído después que la api: su ng serve también se corre, y el CORS de la api de aquí lo sigue', () => {
+  const root = folder({ web: { 'angular.json': '{"projects":{"web":{"architect":{"serve":{"options":{}}}}}}' } });
+  h.write(root, 'api/.env', 'PORT=3003\nCORS_ORIGIN=http://localhost:4200\n');
+  const wt = h.nativeWorktree(root, 'ng-tarde');
+  h.write(wt, '.tmp/harness/plan.md', '# Plan: Solo api\n\n## Workspaces y orden\n1. api\n');
+  start(wt);
+  assert.ok(!fs.existsSync(path.join(wt, 'web')), 'web todavía no está');
+  const r = h.run('worktree-carpeta.js', ['materialize', '--repo', 'web'], { cwd: wt });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /puertos de este worktree: .*web 4200 → 4210/);
+  assert.equal(fs.readFileSync(path.join(wt, 'api', '.env'), 'utf8'), 'PORT=3013\nCORS_ORIGIN=http://localhost:4210\n', 'la api de aquí acepta al client de aquí');
+  const again = h.run('worktree-carpeta.js', ['materialize', '--repo', 'web'], { cwd: wt });
+  assert.equal(again.stdout.match(/web 4200 → 4210/g).length, 1, 'otra vuelta no lo suma dos veces');
+});
+
+// Revisión de la etapa 4 (2026-12-15): followPorts mira copias que ya se corrieron, donde un localhost:<puerto>
+// puede ser ya el puerto nuevo de otro workspace. Si coincide con el puerto original del que llega, no se
+// sabe a cuál apuntaba: se deja, porque moverlo lo mandaría al workspace equivocado.
+test('followPorts no mueve otra vez un puerto que ya se corrió, aunque coincida con el de un workspace que llega después', () => {
+  const { shiftPorts, followPorts } = require('../scripts/lib/puertos.js');
+  const dir = h.tmp('puertos');
+  const file = (name, text) => (h.write(dir, name, text), { ws: name, file: path.join(dir, name) });
+  const api = file('api', 'PORT=3000\n');
+  const web = file('web', 'PORT=4000\nAPI_URL=http://localhost:3000/api\n');
+  const known = shiftPorts([api, web], 10);
+  assert.equal(fs.readFileSync(web.file, 'utf8'), 'PORT=4010\nAPI_URL=http://localhost:3010/api\n');
+  const pagos = file('pagos', 'PORT=3010\nAPI_URL=http://localhost:3000/api\n');
+  const map = shiftPorts([pagos], 10, [], known);
+  followPorts([api, web], map, known);
+  assert.equal(fs.readFileSync(web.file, 'utf8'), 'PORT=4010\nAPI_URL=http://localhost:3010/api\n', 'sigue apuntando a la api de aquí, no a pagos');
+  assert.equal(fs.readFileSync(pagos.file, 'utf8'), 'PORT=3020\nAPI_URL=http://localhost:3010/api\n', 'la copia nueva sí sigue a la api de aquí');
+});
+
+// Revisión de la etapa 4 (2026-12-15): recover volvía a crear la carpeta y traía cada repo en la rama del
+// nombre del worktree. Después del renombre al aprobar, esa rama ya no existe: un repo con commits y sin
+// rescate se quedaba afuera, y el del rescate nacía en una rama nueva desde origin, sin sus commits.
+test('en un worktree de carpeta que abrió la app, recover después del renombre trae los repos en la rama del plan, con sus commits y su rescate', () => {
+  const root = folder();
+  const wt = h.nativeWorktree(root, 'loving-neumann-a3ef72', 'claude/loving-neumann-a3ef72');
+  start(wt);
+  const a = approve(wt);
+  assert.equal(a.status, 0, a.stdout + a.stderr);
+  h.write(wt, 'web/src/a.ts', 'commiteado\n');
+  h.commitAll(path.join(wt, 'web'), 'feat: talleres');
+  h.write(wt, 'api/src/a.ts', 'a medias\n');
+  stop(wt);
+  outside(root, wt);
+  const r = h.run('issues.js', ['recover', 'talleres'], { cwd: root });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  for (const name of ['api', 'web']) {
+    assert.match(r.stdout, new RegExp(`^${name}: lo traje a este worktree en la rama feature/talleres, que ya existía`, 'm'));
+    assert.equal(branchAt(path.join(wt, name)), 'feature/talleres');
+  }
+  assert.match(r.stdout, /^api: recuperé sus 1 archivo\(s\) sin commitear$/m);
+  assert.equal(fs.readFileSync(path.join(wt, 'api', 'src', 'a.ts'), 'utf8'), 'a medias\n');
+  assert.equal(fs.readFileSync(path.join(wt, 'web', 'src', 'a.ts'), 'utf8'), 'commiteado\n', 'con su commit');
+  assert.equal(h.git(path.join(root, 'web'), 'branch', '--list', 'feature/loving-neumann-a3ef72'), '', 'sin una rama nueva con el nombre viejo');
+});

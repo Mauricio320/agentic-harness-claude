@@ -45,8 +45,9 @@ const appPort = (l) => {
 // 127.0.0.1:<puerto> que apunta al puerto original de otro workspace pasa al nuevo, para que el front
 // del worktree hable con su back. Con 0 no se toca nada. extra son puertos propios que no están en un
 // .env, [{ ws, port }]: el de ng serve, para que dos clients no choquen y el CORS de la api del worktree
-// apunte al suyo. → el mapa [{ ws, from, to }]
-function shiftPorts(files, offset, extra = []) {
+// apunte al suyo. known es el mapa de lo que ya se corrió en este worktree, [{ ws, from, to }]: una copia
+// nueva que apunta a uno de esos puertos también pasa al nuevo. → el mapa [{ ws, from, to }]
+function shiftPorts(files, offset, extra = [], known = []) {
   const own = new Map();
   const add = (ws, port) => own.set(ws, [...new Set([...(own.get(ws) || []), port])]);
   for (const f of files) {
@@ -58,20 +59,38 @@ function shiftPorts(files, offset, extra = []) {
   for (const e of extra) add(e.ws, e.port);
   const map = [...own].flatMap(([ws, ports]) => ports.map((from) => ({ ws, from, to: from + offset })));
   if (!offset) return map;
-  for (const f of files) {
-    const others = new Set([...own].filter(([ws]) => ws !== f.ws).flatMap(([, p]) => p));
-    const text = fs.readFileSync(f.file, 'utf8');
-    const next = text
-      .split(/(\r?\n)/)
-      .map((l) => {
-        const m = appPort(l);
-        if (m) return `${m.head}${m.quote}${m.port + offset}${m.quote}${m.tail}`;
-        return l.replace(LOCAL_PORT, (all, host, p) => (others.has(Number(p)) ? `${host}:${Number(p) + offset}` : all));
-      })
-      .join('');
-    if (next !== text) fs.writeFileSync(f.file, next);
-  }
+  for (const f of files) rewrite(f, [...known, ...map], (p) => p + offset);
   return map;
+}
+
+// Reescribe un .env copiado: con own, sus puertos propios pasan por own; cada localhost:<puerto> de otro
+// workspace del mapa pasa a su puerto nuevo.
+function rewrite(f, map, own = null) {
+  const others = new Map(map.filter((m) => m.ws !== f.ws).map((m) => [m.from, m.to]));
+  const text = fs.readFileSync(f.file, 'utf8');
+  const next = text
+    .split(/(\r?\n)/)
+    .map((l) => {
+      const m = appPort(l);
+      if (m) return own ? `${m.head}${m.quote}${own(m.port)}${m.quote}${m.tail}` : l;
+      return l.replace(LOCAL_PORT, (all, host, p) => (others.has(Number(p)) ? `${host}:${others.get(Number(p))}` : all));
+    })
+    .join('');
+  if (next !== text) fs.writeFileSync(f.file, next);
+}
+
+// Las copias que ya se corrieron, cuando llegan puertos nuevos al mapa del worktree: cada localhost:<puerto>
+// de uno de ellos pasa al nuevo; sus puertos propios no se tocan otra vez. En una carpeta, un repo traído
+// después que otro (un plan que nombraba solo uno, recover, materialize --repo) dejaba la URL del back en
+// el .env del front apuntando al puerto del checkout principal (H23, academico, 2026-12-14).
+// known es el mapa de antes: un puerto que ya es el nuevo de uno de ellos no se mueve otra vez, aunque
+// coincida con el original del que llega. No se sabe a cuál apuntaba, y moverlo lo mandaría al
+// equivocado: con api 3000 → 3010, la URL de la api en el .env del front ya dice 3010, y un pagos que
+// llega con 3010 se la llevaba a 3020 (revisión de la etapa 4, 2026-12-15).
+function followPorts(files, map, known = []) {
+  const moved = new Set(known.map((m) => m.to));
+  const fresh = map.filter((m) => !moved.has(m.from));
+  for (const f of files) rewrite(f, fresh);
 }
 
 // Los desplazamientos que ya usan los otros worktrees del repo de w, nativos o no, para que la app de
@@ -106,4 +125,4 @@ function ngPort(dir) {
   return m ? Number(m[1]) : 4200;
 }
 
-module.exports = { NATIVE_PORTS, present, envFiles, shiftPorts, usedOffsets, portsLine, ngPort };
+module.exports = { NATIVE_PORTS, present, envFiles, shiftPorts, followPorts, usedOffsets, portsLine, ngPort };

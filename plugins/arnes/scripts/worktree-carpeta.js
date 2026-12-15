@@ -30,12 +30,14 @@
 //          del checkout principal, sin mostrar sus valores, enlaza node_modules y corre los puertos.
 //          Lo que la persona hacía a mano, porque los secretos no se leen ni se copian por el shell
 // Registro: <worktree>/.tmp/harness/materializado.json =
-//   { version, name, links, repos: [{ repo, main, path, branch, from, at, links, copies, copiedDirs,
-//     status }] }
+//   { version, name, links, branch?, repos: [{ repo, main, path, branch, from, at, links, copies,
+//     copiedDirs, status }] }
+// branch: la rama del issue cuando ya no es la del nombre del worktree (renameRepos); un repo que se trae
+// después nace en ella.
 // equipNative deja usable el worktree nativo de un repo solo, o materializa los de una carpeta.
 // Lo usan SessionStart y el PostToolUse de EnterWorktree (session-start.js), el Stop (stop-gate.js),
 // el PreToolUse de ExitWorktree (worktree-remove.js), liveLinks del registro (el guard), issue-branch
-// create e issues.js.
+// create e issues.js. renameRepos, issue-branch.js renameNative al aprobar el plan.
 // Exit: 0 hecho · 1 negado (motivo en stdout) · 2 uso inválido, o no es el worktree nativo de una carpeta
 
 'use strict';
@@ -45,14 +47,14 @@ const path = require('path');
 const { parseArgs } = require('util');
 const { loadProject, harnessDir, posix } = require('./lib/manifest.js');
 const { git, firstLine, help, die } = require('./lib/exec.js');
-const { refExists, mergeTargets, targetBranch } = require('./lib/branches.js');
+const { refExists, mergeTargets, targetBranch, renameLocal } = require('./lib/branches.js');
 const { link, unlink, isLink, linksUnder, real } = require('./lib/links.js');
 const { nativeWorktree, nativeRoot, key, list, DIR } = require('./lib/worktree-nativo.js');
 const { readPlan, planWorkspaces } = require('./lib/plan.js');
 const rescate = require('./lib/rescate.js');
 const { fetchOrigin } = require('./lib/fetch.js');
 const issues = require('./lib/issues.js');
-const { NATIVE_PORTS, present, envFiles, shiftPorts, usedOffsets, portsLine, ngPort } = require('./lib/puertos.js');
+const { NATIVE_PORTS, present, envFiles, shiftPorts, followPorts, usedOffsets, portsLine, ngPort } = require('./lib/puertos.js');
 
 const FILE = 'materializado.json';
 
@@ -222,7 +224,10 @@ function ports(f, state) {
   };
   const live = state.repos.filter((r) => r.status === 'vivo');
   const fresh = live.flatMap((r) => r.copies.filter((c) => !done.has(c) && fs.existsSync(c)).map((c) => ({ ws: wsOfCopy(r, c), file: c })));
-  const ng = p ? [] : live.flatMap((r) => f.main.workspaces.filter((w) => key(w.repo) === key(r.main)).map((w) => ({ ws: w.name, port: ngPort(path.join(r.path, path.relative(w.repo, w.dir))) }))).filter((e) => e.port);
+  // El de ng serve, de cada workspace que todavía no lo tiene en el mapa: antes solo la primera vez, y un
+  // client Angular traído después quedaba en 4200 (revisión de la etapa 4, 2026-12-15).
+  const mapped = (e) => ((p && p.map) || []).some((m) => m.ws === e.ws && m.from === e.port);
+  const ng = live.flatMap((r) => f.main.workspaces.filter((w) => key(w.repo) === key(r.main)).map((w) => ({ ws: w.name, port: ngPort(path.join(r.path, path.relative(w.repo, w.dir))) }))).filter((e) => e.port && !mapped(e));
   if (fresh.length || ng.length) {
     let offset = p && p.offset;
     if (!offset) {
@@ -230,8 +235,12 @@ function ports(f, state) {
       offset = 10;
       while (used.has(offset)) offset += 10;
     }
-    const map = shiftPorts(fresh, offset, ng);
-    p = { offset, map: [...((p && p.map) || []), ...map], files: [...done, ...fresh.map((x) => x.file)], at: new Date().toISOString() };
+    // Lo ya corrido y lo nuevo se miran entre sí: un repo traído después que otro dejaba al front de aquí
+    // hablando con el back del principal (H23, 2026-12-14).
+    const known = (p && p.map) || [];
+    const map = shiftPorts(fresh, offset, ng, known);
+    if (map.length) followPorts(live.flatMap((r) => r.copies.filter((c) => done.has(c) && fs.existsSync(c)).map((c) => ({ ws: wsOfCopy(r, c), file: c }))), map, known);
+    p = { offset, map: [...known, ...map], files: [...done, ...fresh.map((x) => x.file)], at: new Date().toISOString() };
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, JSON.stringify(p, null, 2) + '\n');
   }
@@ -244,7 +253,7 @@ function materialize(dir, { only } = {}) {
   if (!f) return { lines: [], links: [] };
   const state = readState(f.project);
   state.name = f.w.name;
-  const branch = branchName(f);
+  const branch = state.branch || branchName(f);
   const out = [];
   for (const ws of wantedRepos(f, only)) {
     const { line, entry } = bring(f, state, ws, branch);
@@ -258,6 +267,38 @@ function materialize(dir, { only } = {}) {
   writeState(f.project, state);
   out.push(...ports(f, state));
   return { lines: out, links: folderLinks(state) };
+}
+
+// Al aprobar el plan en un worktree de carpeta que no nombró el arnés (su rama no es worktree-<nombre>):
+// la rama de cada repo traído pasa de la del nombre del worktree a to, la del plan (issue-branch.js
+// renameNative la calcula), y la siguen este registro y el del issue. En 00bc2ebe, bfbe00f5 y 209155c4
+// (2026-12) la sesión nació en un worktree de la app de escritorio, con nombre al azar, y la rama del
+// pedido salió feature/loving-neumann-a3ef72 (2026-12-14). Solo una vez: un repo cuya rama ya no es la
+// del nombre del worktree no se toca. Con las condiciones de un repo solo (lib/branches.js renameLocal):
+// una rama ya subida, o un to que ya existe, se queda, y lo dice. Tampoco una que anota otro pedido sin
+// cerrar (lib/issues.js holder, 2026-12-15). → [líneas]
+function renameRepos(dir, to) {
+  const f = folderWorktree(dir);
+  if (!f) return [];
+  const state = readState(f.project);
+  const from = branchName(f);
+  if (from === to) return [];
+  const out = [];
+  for (const e of state.repos.filter((r) => r.status === 'vivo' && r.branch === from && fs.existsSync(r.path))) {
+    const name = path.basename(e.repo);
+    const other = issues.holder(f.project, e.main, from);
+    const why = other ? `la rama ${from} se queda: la usa también el pedido ${other}, que no se cerró` : renameLocal(e.path, from, to);
+    if (why) {
+      out.push(`${name}: ${why}`);
+      continue;
+    }
+    e.branch = to;
+    state.branch = to;
+    writeState(f.project, state);
+    issues.renameBranch(f.project, from, to, e.main);
+    out.push(`${name}: la rama pasa de ${from} a ${to}, la rama del issue; todavía no se subió`);
+  }
+  return out;
 }
 
 // Los enlaces vivos de un worktree de carpeta: los de adentro de cada repo y los de la carpeta. Un git
@@ -365,8 +406,11 @@ function dematerialize(dir, { force = false, check = false } = {}) {
 // repo de carpeta (en su rama worktree-<name> si quedó, o en una nueva desde origin), trae adentro los
 // repos que tienen la rama del issue o un rescate, con enlaces, copias y puertos, como al arrancar, y
 // aplica en cada uno su rescate. Al final lo protege de nuevo: rescate y marcador.
-// main: el proyecto del checkout principal de la carpeta. → { ok, lines }
-function recoverFolder(main, name, rescues) {
+// main: el proyecto del checkout principal de la carpeta; branches, las del registro del issue. Si todas
+// dicen una misma rama que no es la del nombre del worktree, es que renameRepos la renombró al aprobar, y
+// los repos vuelven en ella (revisión de la etapa 4, 2026-12-15: volvían en una rama nueva desde origin,
+// sin sus commits). → { ok, lines }
+function recoverFolder(main, name, rescues, branches = []) {
   const dst = path.join(main.root, DIR, name);
   const rel = posix(path.relative(main.root, dst));
   if (present(dst)) return { ok: false, lines: [`ya hay algo en ${rel}; no recupero ahí la carpeta`] };
@@ -386,7 +430,9 @@ function recoverFolder(main, name, rescues) {
   if (add.status !== 0) return { ok: false, lines: [`no pude volver a crear el worktree de carpeta: ${firstLine(add.stderr)}`] };
   const f = folderWorktree(dst);
   if (!f) return { ok: false, lines: [`volví a crear ${rel}, pero no tiene la composición del arnés; no traigo los repos`] };
-  const branch = branchName(f);
+  const named = [...new Set(branches.map((b) => b.branch).filter(Boolean))];
+  const branch = named.length === 1 ? named[0] : branchName(f);
+  if (branch !== branchName(f)) writeState(f.project, { ...readState(f.project), branch });
   const repos = perRepo(main.workspaces.filter((w) => w.adoptable)).filter((ws) => refExists(ws.repo, `refs/heads/${branch}`) || rescues.some((x) => key(x.repo) === key(ws.repo)));
   for (const ws of repos) git(ws.repo, ['worktree', 'prune']);
   const lines = [`volví a crear el worktree de carpeta ${name} en ${rel}, en la rama ${own}`, ...materialize(dst, { only: repos.map((ws) => ws.name) }).lines];
@@ -507,7 +553,7 @@ function equip(w) {
   return { lines, links };
 }
 
-module.exports = { FILE, folderWorktree, readState, materialize, dematerialize, protect, recoverFolder, nestedLinks, folderLinks, pruneOrphans, branchName, perRepo, equipNative, equipar, linkedOf, ownOf };
+module.exports = { FILE, folderWorktree, readState, materialize, renameRepos, dematerialize, protect, recoverFolder, nestedLinks, folderLinks, pruneOrphans, branchName, perRepo, equipNative, equipar, linkedOf, ownOf };
 
 function main() {
   let args;

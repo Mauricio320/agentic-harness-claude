@@ -335,7 +335,7 @@ function recover(project, slug) {
     }
   }
   for (const [name, list] of folders) {
-    const res = carpeta.recoverFolder(main, name, list);
+    const res = carpeta.recoverFolder(main, name, list, r.branches || []);
     failed = failed || !res.ok;
     for (const l of res.lines) console.log(l);
   }

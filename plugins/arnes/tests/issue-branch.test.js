@@ -169,3 +169,78 @@ test('behind, al empezar plan y sin plan todavía: fetch y una línea por rama a
   assert.equal(ok.status, 0);
   assert.match(ok.stdout, /todas las ramas al día con origin/);
 });
+
+// La carpeta hecha repo de carpeta y la sesión nacida en un worktree de la app de escritorio: nombre al
+// azar y rama claude/<nombre>, como en 00bc2ebe, bfbe00f5 y 209155c4 (2026-12). SessionStart trae api y
+// front en feature/<nombre>; el plan escrito y respondido por la persona.
+function appWorktree() {
+  const root = folder();
+  h.repo(root, { '.gitignore': '/api/\n/front/\n/.tmp/\n/.claude/worktrees/\n' });
+  const wt = h.nativeWorktree(root, 'loving-neumann-a3ef72', 'claude/loving-neumann-a3ef72');
+  h.hook('session-start', { hook_event_name: 'SessionStart', source: 'startup', session_id: 's-app', cwd: wt });
+  h.write(wt, '.tmp/harness/plan.md', PLAN);
+  for (const e of [{ event: 'start', stage: 'plan' }, { event: 'end', stage: 'plan', result: 'ok' }, h.answer()]) tl.append(wt, e);
+  return { root, wt };
+}
+const OLD = 'feature/loving-neumann-a3ef72';
+
+test('en un worktree de carpeta que abrió la app, check dice que la rama pasa al nombre del plan, y aprobar la renombra en cada repo traído', () => {
+  const { root, wt } = appWorktree();
+  for (const ws of ['api', 'front']) assert.equal(branch(wt, ws), OLD);
+  const c = ib(wt, 'check');
+  assert.equal(c.status, 0, c.stdout + c.stderr);
+  assert.match(c.stdout, new RegExp(`^api: estás en el worktree loving-neumann-a3ef72, en la rama ${OLD}; al aprobar pasa a ${NAME}, que es la rama del issue; no creo otra$`, 'm'));
+  assert.match(c.stdout, new RegExp(`^rama del issue: ${NAME}$`, 'm'));
+  const r = h.run('plan-state.js', ['approve'], { cwd: wt });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  for (const ws of ['api', 'front']) {
+    assert.match(r.stdout, new RegExp(`^${ws}: la rama pasa de ${OLD} a ${NAME}, la rama del issue; todavía no se subió$`, 'm'));
+    assert.equal(branch(wt, ws), NAME);
+  }
+  assert.doesNotMatch(r.stdout, /al aprobar pasa a/, 'ya se aprobó');
+  assert.equal(branch(root, 'api'), 'main', 'el checkout principal no se mueve');
+});
+
+test('en un worktree de carpeta que abrió la app, una rama ya subida se queda y lo dice; la otra pasa al nombre del plan, y el registro sigue a cada una', () => {
+  const { root, wt } = appWorktree();
+  at(wt, 'api', 'push', '-q', '-u', 'origin', OLD);
+  const r = h.run('plan-state.js', ['approve'], { cwd: wt });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, new RegExp(`^api: la rama ${OLD} ya está en origin; no la renombro a ${NAME}, para no dejar colgada la que se subió$`, 'm'));
+  assert.match(r.stdout, new RegExp(`^front: la rama pasa de ${OLD} a ${NAME}`, 'm'));
+  assert.equal(branch(wt, 'api'), OLD);
+  assert.equal(branch(wt, 'front'), NAME);
+  assert.match(r.stdout, new RegExp(`^rama: ${OLD} en api, ${NAME} en front$`, 'm'));
+  const rec = JSON.parse(fs.readFileSync(path.join(root, '.tmp', 'harness', 'issues', 'crud-talleres-inscripcion.json'), 'utf8'));
+  const byRepo = Object.fromEntries(rec.branches.map((b) => [path.basename(b.repo), b.branch]));
+  assert.deepEqual(byRepo, { api: OLD, front: NAME });
+  assert.equal(rec.branches.length, 2, 'una rama por repo, sin la vieja de front');
+});
+
+test('en un worktree de carpeta que abrió la app, si la rama del plan ya existe en un repo, ese se queda y lo dice', () => {
+  const { root, wt } = appWorktree();
+  at(root, 'front', 'branch', NAME);
+  const r = ib(wt, 'create');
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, new RegExp(`^front: la rama ${OLD} se queda: ${NAME} ya existe en el repo$`, 'm'));
+  assert.equal(branch(wt, 'front'), OLD);
+  assert.equal(branch(wt, 'api'), NAME);
+});
+
+// Revisión de la etapa 4 (2026-12-15): un pedido aprobado cuya rama se quedó con el nombre viejo, porque
+// el del plan ya existía, y un pedido siguiente en el mismo worktree. Esa rama es la del primero, que no se
+// cerró: renombrarla al nombre del segundo se la quitaba de debajo, y su registro quedaba con una que ya no
+// existe.
+test('en un worktree de carpeta que abrió la app, la rama que se quedó con el nombre viejo y anota otro pedido abierto no se renombra al aprobar el siguiente', () => {
+  const { root, wt } = appWorktree();
+  at(root, 'front', 'branch', NAME);
+  const first = h.run('plan-state.js', ['approve'], { cwd: wt });
+  assert.equal(first.status, 0, first.stdout + first.stderr);
+  assert.equal(branch(wt, 'front'), OLD);
+  h.write(wt, '.tmp/harness/plan.md', '# Plan: Reporte de asistencia\n\n## Workspaces y orden\n1. front\n');
+  for (const e of [{ event: 'start', stage: 'plan' }, { event: 'end', stage: 'plan', result: 'ok' }, h.answer()]) tl.append(wt, e);
+  const r = h.run('plan-state.js', ['approve'], { cwd: wt });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, new RegExp(`^front: la rama ${OLD} se queda: la usa también el pedido crud-talleres-inscripcion, que no se cerró$`, 'm'));
+  assert.equal(branch(wt, 'front'), OLD);
+});

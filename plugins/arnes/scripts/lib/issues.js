@@ -144,18 +144,30 @@ function record(project, add = {}, slug = null, now = new Date()) {
 }
 
 // La rama del worktree nativo cambió de nombre al aprobar (issue-branch.js renameNative): el registro
-// del issue en curso sigue a la nueva. → el registro, o null
-function renameBranch(project, from, to) {
+// del issue en curso sigue a la nueva. Con repo, solo la de ese repo (2026-12-14): en un worktree de
+// carpeta todos los repos traídos llevan el mismo nombre, y uno que ya se subió se queda con el suyo
+// (worktree-carpeta.js renameRepos). → el registro, o null
+function renameBranch(project, from, to, repo = null) {
   try {
     const r = record(project);
     if (!r) return null;
-    r.branches = union([], r.branches.map((b) => (b.branch === from ? { ...b, branch: to } : b)));
+    const mine = (b) => b.branch === from && (!repo || key(b.repo) === key(repo));
+    r.branches = union([], r.branches.map((b) => (mine(b) ? { ...b, branch: to } : b)));
     if (r.worktree && r.worktree.branch === from) r.worktree = { ...r.worktree, branch: to };
     save(project, r.slug, r);
     return r;
   } catch {
     return null;
   }
+}
+
+// Otro pedido aprobado y sin cerrar que anotó la rama branch del repo (revisión de la etapa 4, 2026-12-15).
+// En un worktree nativo, un pedido siguiente sigue en la misma rama; si la del primero se quedó con el
+// nombre viejo, renombrarla al aprobar el segundo se la quitaba de debajo. → su slug, o null
+function holder(project, repo, branch) {
+  const mine = (current(project) || {}).slug;
+  const r = list(project).find((x) => x.slug !== mine && x.state && x.state !== 'cerrado' && (x.branches || []).some((b) => b.branch === branch && key(b.repo) === key(repo)));
+  return r ? r.slug : null;
 }
 
 // Avanza el estado del issue, nunca hacia atrás salvo a cerrado. → el registro, o null
@@ -525,4 +537,4 @@ function describe(r, now = new Date()) {
 
 const human = (n) => (n >= 1 << 30 ? `${(n / (1 << 30)).toFixed(1)} GB` : n >= 1 << 20 ? `${(n / (1 << 20)).toFixed(1)} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} B`);
 
-module.exports = { STATES, DONE, READ_ONLY, SEEN, LEFT, STALE_MS, readOnly, mainRoot, issuesDir, fileOf, current, readIssue, list, record, renameBranch, setState, sizeOf, measure, human, mrState, mrRepo, mrStates, mrInfos, refreshMerged, seenInGit, landed, away, arrived, targetsOf, lastActivity, closesAt, dayOf, describe };
+module.exports = { STATES, DONE, READ_ONLY, SEEN, LEFT, STALE_MS, readOnly, mainRoot, issuesDir, fileOf, current, readIssue, list, record, renameBranch, holder, setState, sizeOf, measure, human, mrState, mrRepo, mrStates, mrInfos, refreshMerged, seenInGit, landed, away, arrived, targetsOf, lastActivity, closesAt, dayOf, describe };
