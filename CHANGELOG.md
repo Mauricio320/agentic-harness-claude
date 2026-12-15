@@ -2,6 +2,31 @@
 
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). Versionado semver: un tag `vX.Y.Z` cubre `arnes`, `arnes-ui` y `arnes-mod`.
 
+## [0.10.0] - 2026-12-15
+
+El verde dice algo de las pruebas. La persona revisó qué garantiza el arnés y concluyó: «el arnés cumple pero no garantiza en pruebas, eso debemos de ajustar en gran medida» (fc8c2e3f). Verify corría solo el spec que se llama como el archivo tocado, un archivo que ya tenía spec no recibía una prueba nueva, y nadie comprobaba que una prueba nueva fallara sin el cambio. Nada de esta versión pone la verificación en rojo ni le pregunta nada a la persona: mide, corrige una vez y deja lo que falte a la vista. El plan está en `docs/CAMBIOS-AUDITORIA-0.8.11.md`, etapa 5.
+
+### Agregado
+- Specs relacionados. Campo opcional del manifiesto, `commands.relatedSpecs`: un comando del repo que recibe `{files}` e imprime, uno por línea, los specs que dependen de esos archivos. Verify los suma a los de nombre. Para jest, init propone `npx jest --findRelatedTests {files} --listTests`. Si el comando falla o pasa de dos minutos, quedan los de nombre y el gate lo dice. Sin el campo, todo sigue como antes.
+- El paso en rojo (`test-red.js`). Después del gate en verde, corre los specs nuevos o cambiados contra una copia del código anterior y dice, por cada archivo que cambió: demostrado (la prueba falla sin el cambio), pasa sin el cambio, no corrió en el código anterior, sin prueba nueva o sin spec. Un test de `known-failures.txt` no cuenta como demostración. Corre con jest, vitest, el corredor de node y `testJson`; con Karma no, y lo dice.
+- La pregunta del push y el cuerpo del MR llevan una línea por repo: «pruebas: 3 de 5 archivos cambiados tienen una prueba que falla sin el cambio; sin demostrar: …», con el porqué de cada uno.
+
+### Cambiado
+- Un archivo que cambia y ya tenía spec va al test-writer, que le agrega a ese spec el caso que falla sin el cambio, lo comprueba él mismo con el paso en rojo y lo corrige una vez. Es un agente por archivo y por plan. Puede contestar «sin caso nuevo» con su porqué, que llega al MR. Antes el test-writer solo salía para código nuevo sin spec.
+- En el carril corto y con `--trivial` no se pide esa prueba: lo chico sigue sin lanzar agentes. El paso en rojo mide igual y lo dice en el push.
+- El revisor recibe el resultado del paso en rojo y empieza por los specs que pasan sin el cambio. Por cada ejemplo del plan dice qué test lo afirma. Su lista cerrada de bloqueantes no creció.
+- El test-writer prueba los bordes: dos casos por cada umbral, uno por cada combinación que da un resultado distinto, y en algo con estados, cada paso permitido y al menos uno prohibido. El plan pide un ejemplo de cada lado de un umbral.
+
+### Corregido
+- La copia del código anterior que arma verify se limpia también si algo falla a mitad, y cada corrida barre las copias de más de seis horas quitando primero sus enlaces. Una copia huérfana dejaba un enlace vivo hacia el `node_modules` real.
+
+### Notas
+- Costo: un arreglo en un archivo con spec ahora lanza un test-writer y una corrida más de los specs tocados. En un proyecto de juguete el paso en rojo suma medio segundo; sobre código real no se midió.
+- Los specs relacionados no tienen tope. Medido en renova365/api solo listando: de 5 a 167 specs por cambio de uno a tres archivos, con unos 4,5 s para listar. Entre los 167 hay 9 de integración con Postgres, que hoy verify no corre: el comando de ese proyecto tiene que excluirlas. Cuánto tarda correrlos no se midió.
+- El paso en rojo se probó con jest de verdad en Windows sobre un proyecto de juguete sin TypeScript. Con ts-jest y sobre código real, no.
+- Límites de la clasificación: dos archivos que comparten spec salen los dos «demostrado»; una prueba que falla en el código anterior porque usa un fixture nuevo sale «demostrado» por otro motivo; si el caso lo demuestra un spec relacionado y no el de su nombre, el archivo sale «sin prueba nueva».
+- No se exige escribir la prueba antes que el código, y el arnés no corre pruebas por propiedades ni de mutación.
+
 ## [0.9.4] - 2026-12-15
 
 Varias sesiones a la vez. Sale de la auditoría de diciembre y de la pregunta de la persona sobre cómo conviven los worktrees del arnés con los de la app de escritorio. Esta versión trae lo que no depende de probar en la app; lo demás espera dos ensayos que están escritos en `docs/CAMBIOS-AUDITORIA-0.8.11.md`, etapa 4.
