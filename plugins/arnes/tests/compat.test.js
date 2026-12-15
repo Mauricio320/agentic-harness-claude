@@ -40,9 +40,10 @@ test('compat.json fija la versión probada de Claude Code y de Node', () => {
   assert.match(String(tested.node), /^\d+$/);
 });
 
-test('los tres plugins llevan la misma version, con su entrada en el CHANGELOG', () => {
+test('los tres plugins llevan la misma version, con su entrada en el CHANGELOG y en el estado del README', () => {
   for (const p of ['arnes-ui', 'arnes-mod']) assert.equal(JSON.parse(read('plugins', p, '.claude-plugin', 'plugin.json')).version, version, p);
   assert.match(read('CHANGELOG.md'), new RegExp(`^## \\[${esc(version)}\\]`, 'm'));
+  assert.match(read('README.md'), new RegExp(`^Estado: versión ${esc(version)}, tag \`v${esc(version)}\``, 'm'), 'la línea de estado del README se quedó en una versión vieja');
 });
 
 test('el CI instala la versión de compat.json y no fija ninguna a mano', () => {

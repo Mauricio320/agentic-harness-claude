@@ -2,7 +2,7 @@
 
 Arnés multi-proyecto para Claude Code: un marketplace con el plugin `arnes` y dos mods opcionales, `arnes-ui` (interfaz) y `arnes-mod` (comportamiento). Hace que cualquier sesión, en cualquier proyecto, siga el mismo flujo (plan → build → verify → review → ship) con verificación determinista y revisión humana obligatoria en zonas de riesgo. El diseño completo está en [docs/PLAN.md](docs/PLAN.md).
 
-Estado: versión 0.8.9, tag `v0.8.9`, desde la rama `fix/0.8.9-sin-graphify-entrega`. Lo que trae cada versión está en `CHANGELOG.md`, la guía para probarla en `docs/PROBADORES.md`, y la versión de Claude Code con que se probó en `plugins/arnes/compat.json`. Hoy existen:
+Estado: versión 0.10.1, tag `v0.10.1`, publicada en `main`. Lo que trae cada versión está en `CHANGELOG.md`, la guía para probarla en `docs/PROBADORES.md`, y la versión de Claude Code con que se probó en `plugins/arnes/compat.json`. Hoy existen:
 - los manifiestos, uno por repo y una composición por carpeta multi-repo, y el repo de carpeta que los versiona;
 - los scripts deterministas y los hooks clásicos;
 - las doce skills: `/arnes:init`, `setup`, `plan`, `build`, `verify`, `review`, `ship`, `worktree`, `memory`, `sync`, `timeline` y `cerrar`;
