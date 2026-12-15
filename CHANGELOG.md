@@ -2,6 +2,25 @@
 
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). Versionado semver: un tag `vX.Y.Z` cubre `arnes`, `arnes-ui` y `arnes-mod`.
 
+## [0.9.2] - 2026-12-14
+
+Agentes a gusto de cada quien. La pidió la persona: «un archivo de configuración donde tenga los agentes que se usan, el modelo y el esfuerzo; con eso cada quien lo coloca a su gusto». Hasta ahora el modelo y el esfuerzo de cada agente estaban fijos dentro del plugin, y quien quisiera otros tenía que editar la copia instalada y los perdía al actualizar. El plan está en `docs/CAMBIOS-AUDITORIA-0.8.11.md`, etapa 6.
+
+### Agregado
+- Un archivo por persona, fuera de los proyectos: `arnes/agentes.json` en su carpeta de configuración de Claude Code (`CLAUDE_CONFIG_DIR`, o `~/.claude`). Una entrada por agente (`dev`, `test-writer`, `reviewer` y `reviewer-acotada`, la ronda corta de revisión), cada una con `model` (haiku, sonnet, opus o fable) y `effort` (low, medium, high, xhigh o max), los dos opcionales. Lo que el archivo no dice sale de la definición del agente, y sin archivo nada cambia.
+- `node plugins/arnes/scripts/lib/agentes.js preferencias` dice la ruta del archivo y con qué corre cada agente y de dónde sale cada valor. `preferencias --crear` lo deja con los valores de fábrica y no pisa uno que existe.
+- También se pide en el chat. Si la persona escribe «pon el dev en opus», el modelo lo deja fijo con `preferencias --fijar`, que solo acepta los valores que ella nombró en ese mensaje.
+
+### Cambiado
+- Las skills `build`, `verify` y `review` pasan a la herramienta Agent el modelo y el esfuerzo que trae la salida del script, y solo si difieren de la definición. Lo que la persona pide en un mensaje sigue ganando para ese turno.
+- `arnes-mod` sigue negando un agente del arnés lanzado con otro modelo u otro esfuerzo; ahora valen los de la definición, los del archivo de la persona y los de su último mensaje.
+- El modelo no escribe el archivo de preferencias por su cuenta: Edit, Write y el shell están cerrados sobre él. Leerlo sí puede.
+
+### Notas
+- `reviewer-acotada` sin entrada propia va en sonnet y no hereda de `reviewer`. Quien ponga el `reviewer` en haiku para ahorrar tiene que poner también `reviewer-acotada`, o las rondas cortas seguirán en sonnet. `preferencias --crear` escribe las cuatro entradas para que se vea.
+- Un valor mal escrito se ignora y se dice en una línea; el agente corre con su definición. Nunca frena un lanzamiento.
+- Sin comprobar en una sesión real: que `arnes-mod` lea el archivo de la carpeta de configuración correcta cuando la persona usa una distinta de `~/.claude`. El plugin ya no depende de la variable de entorno para encontrarla, pero no se probó con el mod.
+
 ## [0.9.1] - 2026-12-14
 
 La limpieza de worktrees funciona sola. Sale de la misma auditoría que la 0.9.0: el 2026-12-14 había 31 worktrees en renova365 y 38 en academico. El cierre automático existe desde la 0.8.7, pero no cerraba. En academico se sube sin MR y el arnés nunca se enteraba del merge: 26 pedidos seguían en `subido`. En renova365 la copia vieja del `harness.json` contaba como trabajo sin commitear, y eso lo arregla la migración de la 0.9.0. El plan está en `docs/CAMBIOS-AUDITORIA-0.8.11.md`, etapa 2.

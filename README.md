@@ -7,9 +7,10 @@ Estado: versión 0.8.9, tag `v0.8.9`, desde la rama `fix/0.8.9-sin-graphify-entr
 - los scripts deterministas y los hooks clásicos;
 - las doce skills: `/arnes:init`, `setup`, `plan`, `build`, `verify`, `review`, `ship`, `worktree`, `memory`, `sync`, `timeline` y `cerrar`;
 - los tres agentes: `dev`, `reviewer` y `test-writer`;
+- el modelo y el esfuerzo de cada agente, a gusto de cada persona en `arnes/agentes.json` de su carpeta de configuración de Claude Code (`~/.claude`, o la de `CLAUDE_CONFIG_DIR`); `node plugins/arnes/scripts/lib/agentes.js preferencias` dice con qué corre cada uno y de dónde sale, y `preferencias --crear` lo crea con los valores de fábrica; también se pide en el chat («pon el dev en opus»);
 - cada issue en un worktree nativo de Claude Code, también en una carpeta multi-repo, con su registro, su rescate de lo que queda sin commitear y su ciclo hasta main;
 - el carril corto: un pedido chico lleva un plan corto que se aprueba por reglas y se construye en el hilo principal;
-- el mod `arnes-ui`, y el mod `arnes-mod` con dos piezas: la cuarta capa del plan obligatorio y el modelo fijo de cada agente.
+- el mod `arnes-ui`, y el mod `arnes-mod` con dos piezas: la cuarta capa del plan obligatorio y el modelo de cada agente, que solo cambia la persona.
 
 Falta el piloto con otra persona (fase 4) y el resto de `arnes-mod` (fase 5).
 
@@ -34,7 +35,7 @@ El principio 1 obliga a quitar cada pieza cuando un modelo la haga sola. Para qu
 | Stop (e): el plan aprobado sin build en el mismo turno | el modelo se quedaba esperando un «construye» | ningún turno bloqueado por (e) en el piloto |
 | Los ejemplos del plan: finish-draft los exige, verify los corre y ship avisa de los que faltan | el modelo cumplía el criterio en el papel y nadie corría el caso real: un buscador llegó a main sin encontrar el NIT como sale en la pantalla, con un SQL que nunca se ejecutó | en el piloto, ship no avisa de ningún ejemplo sin comprobar y la persona no devuelve un issue por un caso que estaba en el plan |
 | build abre dos o tres líneas que el dev cita en su cobertura | el dev citaba `archivo:línea` que no decían lo que afirmaba | el reviewer no reporta una cita falsa en el piloto |
-| `arnes-mod` niega un agente `arnes:*` lanzado con `model` o `effort` distintos a su definición | el orquestador pasaba `model` en Agent y pisaba la definición | ningún lanzamiento negado en el piloto |
+| `arnes-mod` niega un agente `arnes:*` lanzado con un `model` o un `effort` que no salen de su definición, del archivo de la persona ni de su último mensaje | el orquestador pasaba `model` en Agent y pisaba la definición | ningún lanzamiento negado en el piloto |
 
 Una pieza que se retira sale con su test y su línea en esta tabla, y el changelog la anota bajo «Quitado».
 
@@ -180,5 +181,6 @@ CLI y arnés se suben juntos, nunca uno solo. La versión del CLI probada vive e
 | v0.8.11 | 2.1.316 en el CI y 2.1.329 en local (`validate` y tests) | 24 | sync mira primero si hay algo que traer y, sin nada, no deja respaldos ni informe; un checkout principal que no instaló después de cambiar su lockfile de pnpm ya no presta sus dependencias al worktree; en el escritorio, el interruptor Worktree va apagado |
 | v0.9.0 | 2.1.316 en el CI y 2.1.329 en local (`validate` y tests) | 24 | Lo aprobado vive fuera del árbol: un ajuste de la configuración ya no modifica el `harness.json` versionado, vale en el checkout y en sus worktrees sin copiar nada, y viaja una vez en el commit de la entrega siguiente; un `harness.json` en conflicto no apaga el arnés y `ajuste.js resuelve` lo junta; el guard deja leerlo y devolverlo a git; una migración limpia las copias viejas de los worktrees |
 | v0.9.1 | 2.1.316 en el CI y 2.1.329 en local (`validate` y tests) | 24 | La limpieza funciona sola: sin MR, el arnés ve en git que la rama de un pedido llegó a su destino y lo cierra (worktree y rama local; la de origin no se toca, y espera una semana sin actividad); `main`, `master`, `develop` y las ramas de destino nunca se borran; un worktree con commits fuera de toda rama se queda; `/arnes:cerrar` sin confirmar no escribe nada y responde en segundos |
+| v0.9.2 | 2.1.316 en el CI y 2.1.329 en local (`validate` y tests) | 24 | Agentes a gusto de cada quien: el modelo y el esfuerzo de `dev`, `test-writer` y `reviewer` salen de `arnes/agentes.json` en la carpeta de configuración de cada persona, y lo que no diga sigue como viene de fábrica; también se pide en el chat y queda fijo; el modelo no puede escribir ese archivo por su cuenta |
 
 La última versión probada es la 2.1.316. Desde la 2.1.309, `claude` no se abre dentro de otra sesión de Claude Code: se niega si ve `CLAUDECODE` en el entorno ("Claude Code cannot be launched inside another Claude Code session"). Para correr `claude -p` desde una sesión, como en las pruebas de punta a punta, se lanza sin las variables que lo atan a ella (`CLAUDECODE`, el socket de mensajes y los ids de sesión), como si se abriera desde una terminal.
