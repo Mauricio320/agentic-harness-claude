@@ -75,10 +75,10 @@
 'use strict';
 
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
 const { parseArgs } = require('util');
 const { requireProject, selectWorkspaces, posix, validate, read: readManifest, MANIFEST } = require('./lib/manifest.js');
+const { configDir } = require('./lib/compat.js');
 const ajustes = require('./lib/ajustes.js');
 const { matchAny } = require('./lib/glob.js');
 const { git, help, die } = require('./lib/exec.js');
@@ -474,7 +474,7 @@ function worktreeInclude(project, write) {
 function installedMarketplace() {
   const files = [];
   for (let d = path.resolve(__dirname, '..'); path.dirname(d) !== d; d = path.dirname(d)) files.push(path.join(d, 'known_marketplaces.json'));
-  files.push(path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'plugins', 'known_marketplaces.json'));
+  files.push(path.join(configDir(), 'plugins', 'known_marketplaces.json'));
   for (const file of files) {
     let src;
     try {

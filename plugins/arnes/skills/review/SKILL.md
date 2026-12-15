@@ -20,7 +20,7 @@ La revisión va después de verify, sobre el árbol que se va a entregar, y se p
    ```
    Lee <ruta de input.md>. Plan: <ruta del plan, o "no hay plan">.
    ```
-   - **El modelo:** en una ronda acotada, pasa `model: "sonnet"` a la herramienta Agent. En una completa no pases `model`: el reviewer va en opus.
+   - **El modelo:** pasa `model` y `effort` solo si la salida del script los trae, con esos valores; si la persona pidió otro en su mensaje, ese. De fábrica, la acotada trae `model "sonnet"`.
    - **No agregues tu opinión del cambio** ni un resumen de lo que hiciste: el reviewer juzga el árbol, no tu relato.
    - **No lo relances** para "confirmar" ni para que reconsidere un bloqueante.
 

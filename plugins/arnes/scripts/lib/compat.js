@@ -6,12 +6,28 @@
 // visto en 2.1.316) y la ruta de su ejecutable en CLAUDE_CODE_EXECPATH, con el package.json del
 // paquete uno o dos niveles arriba; sin ninguna de las dos no se sabe y no se dice nada. Nunca lanza
 // `claude --version`: un hook no abre procesos que no necesita.
+// También aquí, en un solo sitio, la carpeta de configuración de Claude Code (configDir): la de
+// CLAUDE_CONFIG_DIR; sin ella, la que tiene la copia instalada del plugin, y si no, ~/.claude. La leen
+// adopt.js, adoption-check.js y lib/agentes.js (2026-12-14).
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 
 const FILE = path.join(__dirname, '..', '..', 'compat.json');
 const PACKAGE = '@anthropic-ai/claude-code';
+
+// Sin CLAUDE_CONFIG_DIR, la carpeta antes de la última /plugins/cache/ de la ruta de este script: el plugin
+// instalado vive en <carpeta>/plugins/cache/<marketplace>/arnes/<versión>/. 2026-12-14: arnes-mod corre
+// agentes.js como proceso aparte, igual que los hooks, y uno que no heredara la variable leía ~/.claude y no
+// la carpeta de esa persona (hay quien usa ~/.claude-pdv): negaba el lanzamiento con su preferencia. Solo
+// mira la ruta, sin leer el disco ni lanzar nada. here es para los tests.
+function configDir(env = process.env, here = __dirname) {
+  if (env.CLAUDE_CONFIG_DIR) return env.CLAUDE_CONFIG_DIR;
+  const hits = [...String(here).matchAll(/[\\/]plugins[\\/]cache[\\/]/gi)];
+  const at = hits.length ? hits[hits.length - 1].index : 0;
+  return at > 0 ? here.slice(0, at) : path.join(os.homedir(), '.claude');
+}
 
 function tested() {
   try {
@@ -67,4 +83,4 @@ function line(env = process.env) {
   return `esta sesión corre Claude Code ${run}, más nueva que la ${ok} con que se probó el arnés: si una etapa falla sin un motivo claro, díselo a la persona en una línea con las dos versiones, porque puede ser eso`;
 }
 
-module.exports = { FILE, tested, running, compare, line };
+module.exports = { FILE, tested, running, compare, line, configDir };

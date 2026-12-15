@@ -32,7 +32,10 @@
 //   round [--completa]
 //          la transición de /arnes:review en una llamada: input, y con lo que decidió, start review
 //          con la ronda y su modo (o la nota de review si no hay nada que revisar, si dice "sin marcar"
-//          o si se niega), y cómo lanzar al reviewer: el prompt y el modelo de esa ronda
+//          o si se niega), y cómo lanzar al reviewer: el prompt y el modelo de esa ronda. El model y el
+//          effort salen de lib/agentes.js launchFor: la ronda acotada en sonnet, y las preferencias de
+//          la persona (arnes/agentes.json) cuando difieren de la definición, con un aviso por valor
+//          ignorado
 //   round --marca [--limpio]
 //          al volver el reviewer, con su reporte guardado en review/report.md: los bloqueantes de su
 //          línea BLOQUEANTES (o las líneas BLOQUEANTE, si no la trae), mark, end review y el informe de
@@ -64,6 +67,7 @@ const { informe } = require('./informe.js');
 const issues = require('./lib/issues.js');
 const { unconfirmed } = require('./lib/plan.js');
 const { probar } = require('./conventions.js');
+const agentes = require('./lib/agentes.js');
 
 const MAX_DIFF_LINES = 400;
 // Un archivo que no es código y trae un diff enorme (un lockfile, un json de datos) va con su cabecera.
@@ -572,7 +576,11 @@ function round(project, full) {
     return 1;
   }
   append(project.root, { event: 'start', stage: 'review', detail: `ronda ${r.round} ${r.mode}` });
-  console.log(`siguiente: lanza arnes:reviewer una vez, ${r.mode === 'acotada' ? 'con model "sonnet"' : 'sin model (va en opus)'}, con el prompt: Lee ${posix(r.input)}. Plan: ${r.plan ? posix(r.plan) : 'no hay plan'}.`);
+  // El modelo y el effort de la ronda, con las preferencias de la persona (lib/agentes.js, 2026-12-14):
+  // la acotada en sonnet salvo que su archivo diga otra cosa; sin archivo, la línea de siempre.
+  const l = agentes.launchFor(r.mode === 'acotada' ? 'reviewer-acotada' : 'reviewer');
+  l.avisos.forEach((a) => console.log(a));
+  console.log(`siguiente: lanza arnes:reviewer una vez, ${l.text || `sin model (va en ${agentes.definition('arnes:reviewer').model})`}, con el prompt: Lee ${posix(r.input)}. Plan: ${r.plan ? posix(r.plan) : 'no hay plan'}.`);
   tasksLine(project);
   return 0;
 }

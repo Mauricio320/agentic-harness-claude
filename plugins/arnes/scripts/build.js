@@ -21,7 +21,10 @@
 //            prefijo); una palabra suelta como "api" no cuenta. Un archivo previsto sin prefijo que
 //            existe en más de un workspace, o en ninguno, no se asigna: la entrada pide el prefijo.
 //          La entrada del dev abre además el build del workspace en la timeline (start build --ws),
-//          si no estaba abierto en la corrida, e imprime la lista de tareas.
+//          si no estaba abierto en la corrida, e imprime la lista de tareas. Fuera del carril corto,
+//          si las preferencias de la persona (arnes/agentes.json, lib/agentes.js) difieren de la
+//          definición del dev, dice con qué lanzarlo: lanzamiento: arnes:dev con model "…" y effort
+//          "…", con un aviso antes por cada valor ignorado; sin preferencias, no dice nada.
 //   end --ws <ws> [--result ok|parcial|fail] [--worktree <ruta>]
 //          con --worktree, primero integra en la rama del issue el worktree del dev que build lanzó con
 //          isolation: worktree (worktree-ledger.js integrate: commitea lo que dejó, merge --no-ff y
@@ -79,6 +82,7 @@ const issues = require('./lib/issues.js');
 const { envFiles, ngPort, NATIVE_PORTS } = require('./lib/puertos.js');
 const { equipar } = require('./worktree-carpeta.js');
 const ledger = require('./worktree-ledger.js');
+const agentes = require('./lib/agentes.js');
 
 const namesOf = (w) => [w.name, w.rel].filter((x) => x && x !== '.');
 
@@ -256,6 +260,14 @@ function input(project, wsName, { para = 'dev', contrato, files, integracion = f
   console.log(`${ws.name}: ${targets.length} archivo(s), ${rl.lines.filter((l) => l.startsWith('#### ')).length} regla(s) que aplican${rl.omitted.length ? `, ${rl.omitted.length} omitida(s) por el tope` : ''}`);
   if (!tests && detail.ambiguous.length) console.log(`aviso: el plan nombra ${detail.ambiguous.join(', ')} sin el repo delante, y está en más de un repo o en ninguno; no se lo asigno a ${ws.name}. Corrige el plan con el prefijo de cada repo en "## Archivos previstos" antes de construir`);
   console.log(`entrada: ${file}`);
+  // El dev con las preferencias de la persona (lib/agentes.js, 2026-12-14): hasta la 0.9.1 ningún
+  // script decía con qué lanzarlo, porque iba siempre sin model ni effort. En el carril corto no se
+  // lanza: escribe el hilo principal.
+  if (!tests && !/^Aprobado:.*carril corto/m.test(plan)) {
+    const l = agentes.launchFor('dev');
+    l.avisos.forEach((a) => console.log(a));
+    if (l.text) console.log(`lanzamiento: arnes:dev ${l.text}`);
+  }
   if (!tests) {
     if (!buildOpen(read(project.root), ws.name)) append(project.root, { event: 'start', stage: 'build', ws: ws.name });
     tasksLine(project);

@@ -14,7 +14,7 @@ Quien ejecuta actualiza la columna Estado al empezar y al cerrar cada etapa: `pe
 |---|---|---|---|---|---|
 | 1 | El arnés no ensucia el `harness.json` versionado | 0.9.0 | `feature/0.9.0-ajustes-fuera-del-arbol` | leer la lista de la migración en modo mirar | commiteada en local el 2026-12-14 (`57d3cb2`); sin subir ni fusionar |
 | 2 | La limpieza de worktrees funciona sola | 0.9.1 | `feature/0.9.1-limpieza-sola` | leer la lista del cierre en modo mirar | commiteada en local el 2026-12-14; la rama sale de la de la etapa 1, que no está en `main` |
-| 6 | Cada quien elige el modelo y el esfuerzo de sus agentes | 0.9.2 | `feature/0.9.2-agentes-a-gusto` | nada | pendiente; pedida el 2026-12-14, va antes que la 3 |
+| 6 | Cada quien elige el modelo y el esfuerzo de sus agentes | 0.9.2 | `feature/0.9.2-agentes-a-gusto` | nada | commiteada en local el 2026-12-14; pedida ese día |
 | 3 | Lo chico sin trabas | 0.9.3 | `feature/0.9.3-lo-chico` | decir si entra el paso 3.9; el 3.8 si se reproduce | pendiente |
 | 4 | Varias sesiones a la vez: app de escritorio y puertos | 0.9.4 | `feature/0.9.4-varias-sesiones` | dos ensayos en la app de escritorio | pendiente |
 | 5 | El verde dice algo de las pruebas | 0.10.0 | `feature/0.10.0-pruebas` | nada | pendiente |
@@ -266,7 +266,7 @@ Pedida por la persona el 2026-12-14, mientras se ejecutaba la etapa 2: «un arch
 
 ### Regla nueva
 
-1. Un archivo por persona, fuera de los proyectos: `<carpeta de configuración de Claude Code>/arnes/agentes.json`, con `CLAUDE_CONFIG_DIR` o `~/.claude` como ya hacen `adopt.js` y `adoption-check.js`. Lo edita ella a mano. No es configuración del proyecto y ningún guard lo cierra.
+1. Un archivo por persona, fuera de los proyectos: `<carpeta de configuración de Claude Code>/arnes/agentes.json`, con `CLAUDE_CONFIG_DIR` o `~/.claude` como ya hacen `adopt.js` y `adoption-check.js`. Lo edita ella a mano, o lo pide en el chat. No es configuración del proyecto, pero el modelo no lo escribe por su cuenta.
 2. Por cada agente del arnés, su `model` y su `effort`. Lo que el archivo no dice sale de la definición del agente, como hoy. Sin archivo, nada cambia.
 3. Lo que la persona pide en un mensaje («el reviewer en sonnet esta vez») sigue ganando para ese turno.
 4. El arnés no escribe ese archivo, salvo para crearlo con los valores de fábrica cuando ella lo pide.
@@ -299,6 +299,20 @@ Pedida por la persona el 2026-12-14, mientras se ejecutaba la etapa 2: «un arch
 - Con `{ "dev": { "model": "opus", "effort": "high" } }` en su archivo, build lanza el dev en opus con esfuerzo alto y `arnes-mod` no lo niega.
 - Sin archivo, todo corre como hoy.
 - Un valor inválido se ignora, se dice, y el agente corre con su definición.
+
+### Lo que cambió respecto de este plan
+
+- El archivo quedó cerrado para Edit, Write y el shell, como el almacén de ajustes. La revisión vio que, sin eso, el modelo podía escribirse el modelo que quisiera después de una negativa, que es lo que la comprobación del lanzamiento evita.
+- Se puede pedir en el chat: `agentes.js preferencias --fijar <agente>` guarda solo los valores que la persona nombró en su último mensaje. Cuando ella nombra un modelo o un esfuerzo, `hooks/prompt-context.js` le dice al modelo, una vez por sesión, que ese modo existe.
+- La carpeta de configuración también sale de la ruta del plugin instalado (`…/plugins/cache/…`), por si un proceso no hereda `CLAUDE_CONFIG_DIR`.
+- La línea del dev es nueva: hasta ahora ningún script decía con qué lanzarlo. Sale de `build.js input` como `lanzamiento:`, y solo si algo difiere de la definición.
+- `tests/helpers.js` fija una carpeta de configuración de juguete para toda la suite: ningún test lee la de la persona.
+
+### Resultado (2026-12-14)
+
+- Hecha en la rama `feature/0.9.2-agentes-a-gusto`, que sale de la de la etapa 2.
+- Quedan para decidir, anotados por la revisión y anteriores a esta etapa: el modelo y el esfuerzo se aceptan por separado aunque salgan de fuentes distintas; y cualquier modelo que el último mensaje nombre queda habilitado, también en «no uses opus», sin mirar a qué agente se refería.
+- Sin comprobar en una sesión real con `arnes-mod`: que lea el archivo de la carpeta correcta cuando la persona usa una distinta de `~/.claude`.
 
 ## 5. Etapa 3 (0.9.3): lo chico sin trabas
 

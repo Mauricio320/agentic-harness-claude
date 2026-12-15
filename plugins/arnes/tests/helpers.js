@@ -31,6 +31,20 @@ function write(root, rel, content) {
   return f;
 }
 
+// La carpeta de configuración de Claude Code de los tests (2026-12-14, etapa 6): una de juguete y vacía,
+// en este proceso y en cada script que corre, porque lo heredan de process.env. Con la de la persona, su
+// arnes/agentes.json cambiaría las líneas de lanzamiento que afirman los tests, y un test escribiría en
+// ella. El test que quiere una carpeta con algo pasa la suya en opts.env (prefs, abajo).
+process.env.CLAUDE_CONFIG_DIR = tmp('config');
+
+// Una carpeta de configuración de juguete con arnes/agentes.json (lib/agentes.js): data es el objeto, o
+// el texto tal cual. → { CLAUDE_CONFIG_DIR } para opts.env.
+function prefs(data) {
+  const dir = tmp('config');
+  write(dir, path.join('arnes', 'agentes.json'), typeof data === 'string' ? data : JSON.stringify(data, null, 2));
+  return { CLAUDE_CONFIG_DIR: dir };
+}
+
 function git(cwd, ...args) {
   const r = spawnSync(
     'git',
@@ -223,6 +237,7 @@ module.exports = {
   FAKE_JEST,
   tmp,
   write,
+  prefs,
   git,
   repo,
   commitAll,

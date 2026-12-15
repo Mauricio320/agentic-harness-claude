@@ -66,7 +66,7 @@ test('plan, build, verify, review, ship y setup piden correr cada comando solo',
 test('rondas de review: la skill guarda el reporte que exige mark y lanza las acotadas en sonnet; el reviewer sabe acotarse', () => {
   const skill = fs.readFileSync(path.join(PLUGIN, 'skills', 'review', 'SKILL.md'), 'utf8');
   assert.match(skill, /\.tmp\/harness\/review\/report\.md/);
-  assert.match(skill, /ronda acotada, pasa `model: "sonnet"`/);
+  assert.match(skill, /la acotada trae `model "sonnet"`/);
   assert.match(skill, /Tope: dos rondas de corrección/);
   assert.match(skill, /review\.js" round`/, 'la ronda se prepara y se anota en una llamada, que decide antes de anotar');
   assert.match(skill, /review\.js" round --marca`/);
@@ -74,6 +74,25 @@ test('rondas de review: la skill guarda el reporte que exige mark y lanza las ac
   const agent = fs.readFileSync(path.join(PLUGIN, 'agents', 'reviewer.md'), 'utf8');
   assert.match(agent, /^# Ronda acotada$/m);
   assert.match(agent, /### Bloqueantes anteriores/);
+});
+
+// Etapa 6 (2026-12-14): el modelo y el effort de cada agente los elige la persona en su agentes.json, y
+// el script que manda lanzarlo los dice; la skill los pasa tal cual, y sin ellos no pasa nada.
+test('build, verify y review pasan model y effort solo si la salida del script los trae; setup nombra las preferencias', () => {
+  for (const s of ['build', 'verify', 'review']) {
+    const text = fs.readFileSync(path.join(PLUGIN, 'skills', s, 'SKILL.md'), 'utf8');
+    assert.match(text, /pasa `model` y `effort` solo si la salida del script los trae, con esos valores; si la persona pidió otro en su mensaje, ese/, s);
+    assert.doesNotMatch(text, /sin `model` ni `effort`|No pases `model`|no pases `model`/, s);
+  }
+  assert.match(fs.readFileSync(path.join(PLUGIN, 'skills', 'build', 'SKILL.md'), 'utf8'), /`lanzamiento:`/);
+  const setup = fs.readFileSync(path.join(PLUGIN, 'skills', 'setup', 'SKILL.md'), 'utf8');
+  assert.match(setup, /scripts\/lib\/agentes\.js" preferencias`/);
+  assert.match(setup, /`preferencias --crear`/);
+  // 2026-12-14: la persona lo pide en el chat («pon el dev en opus») y el modelo lo escribe con --fijar.
+  assert.match(setup, /«pon el dev en opus»[^\n]*`preferencias --fijar <agente> \[--model <m>\] \[--effort <e>\]`/);
+  const readme = fs.readFileSync(path.join(PLUGIN, '..', '..', 'README.md'), 'utf8');
+  assert.match(readme, /arnes\/agentes\.json/);
+  assert.doesNotMatch(readme, /el modelo fijo de cada agente|distintos a su definición/, 'el modelo de cada agente ya no es fijo');
 });
 
 test('una llamada por transición: plan, build, verify, review y ship usan sus fachadas y no corren por separado lo que ellas juntan', () => {

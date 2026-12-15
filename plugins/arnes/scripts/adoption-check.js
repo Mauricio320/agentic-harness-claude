@@ -24,10 +24,10 @@
 'use strict';
 
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
 const { parseArgs } = require('util');
 const { loadProject, selectWorkspaces, MANIFEST, posix } = require('./lib/manifest.js');
+const { configDir } = require('./lib/compat.js');
 const { git, help, die, onPath } = require('./lib/exec.js');
 const { manifestElsewhere, missingManifest } = require('./lib/branches.js');
 const { databaseForbidden, missingFromForbidden } = require('./lib/database.js');
@@ -96,8 +96,7 @@ function ciFiles(gitRoot) {
 function settingsFiles(project) {
   const files = [path.join(project.root, '.claude', 'settings.json')];
   for (const ws of project.workspaces) files.push(path.join(ws.repo, '.claude', 'settings.json'));
-  const userDir = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
-  files.push(path.join(userDir, 'settings.json'));
+  files.push(path.join(configDir(), 'settings.json'));
   return [...new Set(files)];
 }
 

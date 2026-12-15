@@ -24,6 +24,9 @@
 //     integración (build.js input --integracion) con el código tocado de cada workspace, fuera de sus
 //     specs, y sale con 3 con una línea test-writer: por cada una; la skill lo lanza y vuelve con
 //     --tras-tests
+//   La línea "siguiente:" que manda lanzar los test-writer trae el model y el effort de las
+//   preferencias de la persona cuando difieren de la definición (lib/agentes.js launchFor), con un
+//   aviso antes por cada valor ignorado; sin preferencias, la de siempre
 // Uso: node verify.js run [--base <commit>] [--tras-tests | --integracion]
 // Exit: 0 verde, o nada que verificar · 1 algún workspace en rojo · 3 falta escribir tests: lanza el
 //       test-writer de cada entrada y vuelve con --tras-tests · 2 uso inválido o sin manifiesto
@@ -44,10 +47,18 @@ const { matchAny } = require('./lib/glob.js');
 const { informe } = require('./informe.js');
 const issues = require('./lib/issues.js');
 const adopcion = require('./lib/adopcion.js');
+const agentes = require('./lib/agentes.js');
 
 function node(script, args) {
   const r = spawnSync(process.execPath, [path.join(__dirname, script), ...args], { cwd: process.cwd(), encoding: 'utf8', maxBuffer: 1 << 28 });
   return { status: r.status == null ? -1 : r.status, out: `${r.stdout || ''}${r.stderr || ''}` };
+}
+
+// La línea que manda lanzar los test-writer, con el model y el effort de las preferencias de la persona
+// cuando difieren de la definición (lib/agentes.js launchFor, 2026-12-14), y antes sus avisos.
+function launchLines() {
+  const l = agentes.launchFor('test-writer');
+  return [...l.avisos, `siguiente: lanza un arnes:test-writer por cada entrada, con su carpeta y su entrada, ${l.text ? `${l.text}, ` : ''}y vuelve con verify.js run --tras-tests`];
 }
 
 function gateSection(out) {
@@ -117,7 +128,7 @@ function run(project, base, afterTests, integration = false) {
     }
     if (!writers.length) say('nada para pruebas de integración: ningún workspace tiene código tocado fuera de sus specs');
     writers.forEach(say);
-    if (writers.length) say('siguiente: lanza un arnes:test-writer por cada entrada, con su carpeta y su entrada, y vuelve con verify.js run --tras-tests');
+    if (writers.length) launchLines().forEach(say);
     return writers.length ? 3 : 0;
   }
   if (!afterTests) {
@@ -134,7 +145,7 @@ function run(project, base, afterTests, integration = false) {
     }
     if (writers.length) {
       writers.forEach(say);
-      say('siguiente: lanza un arnes:test-writer por cada entrada, con su carpeta y su entrada, y vuelve con verify.js run --tras-tests');
+      launchLines().forEach(say);
       return 3;
     }
   }

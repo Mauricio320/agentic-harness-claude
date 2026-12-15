@@ -180,3 +180,17 @@ test('la respuesta de la persona se anota aunque un cd del modelo haya dejado la
   assert.ok(tl.read(dir).some((e) => e.stage === 'turno' && e.result === 'respuesta' && e.hash === hash), 'quedó en la timeline del proyecto de la sesión');
   assert.equal(h.hook('prompt-context', { hook_event_name: 'UserPromptSubmit', prompt: 'sí', cwd: fuera, session_id: 'otra-sesion-sin-carpeta' }).out, null, 'una sesión sin carpeta conocida no anota nada');
 });
+
+// Etapa 6 (2026-12-14): el modelo solo se entera de que puede dejar fija una preferencia cuando la
+// persona nombra un modelo o un esfuerzo; en un mensaje cualquiera no se dice nada de eso.
+test('si la persona nombra un modelo o un esfuerzo, el contexto dice cómo dejarlo fijo; si no, no', () => {
+  const dir = repo();
+  assert.doesNotMatch(ctx(prompt(dir)) || '', /preferencias --fijar/, 'un mensaje cualquiera no habla de preferencias');
+  const con = ctx(h.hook('prompt-context', { hook_event_name: 'UserPromptSubmit', prompt: 'pon el dev en opus', cwd: dir, session_id: 's2' }));
+  assert.match(con, /agentes\.js" preferencias --fijar <agente> \[--model <m>\] \[--effort <e>\]/);
+  assert.match(con, /pásalo al lanzarlo esta vez/);
+  const esfuerzo = ctx(h.hook('prompt-context', { hook_event_name: 'UserPromptSubmit', prompt: 'sube el esfuerzo a alto', cwd: dir, session_id: 's3' }));
+  assert.match(esfuerzo, /preferencias --fijar/, 'también con un esfuerzo nombrado');
+  const agente = ctx(h.hook('prompt-context', { hook_event_name: 'UserPromptSubmit', prompt: '<task-notification>opus</task-notification>', cwd: dir, session_id: 's4' }));
+  assert.doesNotMatch(agente || '', /preferencias --fijar/, 'un aviso que no escribió la persona no cuenta');
+});

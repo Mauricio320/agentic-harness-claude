@@ -46,6 +46,8 @@ Anota otra vez `node "${CLAUDE_PLUGIN_ROOT}/scripts/lib/timeline.js" start setup
 
 Termina con: "Para trabajar, escribe tu pedido en lenguaje normal; el arnés planifica, construye y verifica solo, y al final pides /arnes:ship, que revisa una vez y commitea." Si informe.js dijo `frase: dila`, cierra con "Verde significa que cumple convenciones y compila/testea; nunca que sea correcto en el negocio."
 
+**El modelo y el esfuerzo de los agentes** son de cada persona, no del proyecto. Si pregunta por ellos, `node "${CLAUDE_PLUGIN_ROOT}/scripts/lib/agentes.js" preferencias` dice la ruta de su archivo y con qué corre cada agente; si quiere otros, `preferencias --crear` lo deja con los valores de fábrica para que lo edite a mano. Si los pide en el chat («pon el dev en opus»), corre `preferencias --fijar <agente> [--model <m>] [--effort <e>]` con lo que nombró y nada más; el archivo no lo edites tú.
+
 ## Con --check
 
 Corre clone, repos, deps, env, probe, baseline, claude-md, permissions y close sin `--write` y sin preguntar. Si la carpeta todavía no existe, di qué clonaría y termina: lo demás no se puede correr. No modifiques ningún archivo.

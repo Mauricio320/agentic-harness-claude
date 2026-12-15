@@ -36,6 +36,7 @@ const { checkFlag, writeTurn, takeOrigin } = require('../gate-flag.js');
 const { append, read, planState, prepOpen } = require('../lib/timeline.js');
 const { planOwner, claudePid, remember, recall } = require('../lib/sesiones.js');
 const { AJUSTE } = require('../lib/configuracion.js');
+const { FIJAR } = require('../lib/agentes.js');
 
 // El aviso con que un agente en segundo plano reabre el turno del hilo principal también pasa por
 // UserPromptSubmit (verificado en la primera corrida real), como el mensaje de otra sesión y la
@@ -60,6 +61,10 @@ const EFFORT = /\b(?:effort|esfuerzo)\b\D{0,20}?\b(low|medium|high|xhigh|max|baj
 const EFFORTS = { bajo: 'low', medio: 'medium', alto: 'high', maximo: 'max', máximo: 'max' };
 // Cuántas sesiones recuerda avisos.json (el mismo tope del Stop, con dos claves por sesión).
 const AVISOS_MAX = 40;
+// La persona nombró un modelo o un esfuerzo en su mensaje (2026-12-14). El modelo no sabe que puede
+// dejarlo fijo en el archivo de ella salvo que alguien se lo diga, y este es el único mensaje en que hace
+// falta. Se dice una vez por sesión, como el resto del estado (unsaid).
+const NAMED = `arnes: la persona nombró un modelo o un esfuerzo. Si es para un agente del arnés, pásalo al lanzarlo esta vez; si pide dejarlo fijo, corre ${FIJAR}.`;
 
 // → { text, code }: la línea de estado del workspace, o null, y cuántos archivos de código tocó.
 function state(project, ws) {
@@ -124,6 +129,7 @@ function promptContext(input) {
   const adoptable = project.workspaces.filter((ws) => ws.adoptable);
   const text = String(input.prompt || '');
   const { person, origin, hash, marks } = who(project, text);
+  let named = false;
   // Solo un mensaje de la persona abre turno: la foto del árbol queda de ahí, y lo que escriban
   // después los agentes en segundo plano cuenta como cambio de ese turno cuando el Stop compara.
   if (person) {
@@ -132,6 +138,7 @@ function promptContext(input) {
     const revisado = text.match(REVISADO);
     const modelos = [...new Set([...text.matchAll(MODELS)].map((m) => m[1].toLowerCase()))];
     const effort = (text.match(EFFORT) || [])[1];
+    named = modelos.length > 0 || Boolean(effort);
     append(project.root, {
       event: 'note',
       stage: 'turno',
@@ -156,6 +163,7 @@ function promptContext(input) {
   // pedido nuevo lo pide el guard al escribir (plan-guard.js).
   if (person && origin === 'texto' && !rows.some((r) => r.code) && !plan.open && !plan.delivered && !prepOpen(entries) && !PREP.test(text)) status.unshift(PLAN_FIRST);
   else if (person && other) status.unshift(OTHER_PLAN);
+  if (named) status.push(NAMED);
   const out = unsaid(project, input.session_id, status);
   return out.length ? out.join('\n') : null;
 }

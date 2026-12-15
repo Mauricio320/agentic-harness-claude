@@ -329,6 +329,48 @@ test('review.js round prepara la ronda y anota su inicio; round --marca toma los
   assert.equal(run(dir, 'review.js', ['round', '--limpio']).status, 2);
 });
 
+// Etapa 6 (2026-12-14): con el agentes.json de la persona, cada script que manda lanzar un agente dice
+// con qué modelo y qué effort va cuando difieren de la definición; sin archivo, las líneas de siempre.
+test('con las preferencias de la persona, build, verify y review dicen con qué model y qué effort lanzar; sin ellas, nada cambia', () => {
+  const { dir } = approved();
+  const prefs = h.prefs({ dev: { model: 'opus', effort: 'high' }, 'test-writer': { model: 'haiku', effort: 'medium' }, reviewer: { effort: 'max' }, 'reviewer-acotada': { model: 'opus', effort: 'high' } });
+  let r = run(dir, 'build.js', ['input', '--ws', 'api'], prefs);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /^entrada: \S+\nlanzamiento: arnes:dev con model "opus" y effort "high"$/m);
+  r = run(dir, 'build.js', ['input', '--ws', 'api']);
+  assert.doesNotMatch(r.stdout, /^lanzamiento:/m, 'sin archivo, como hoy');
+  r = run(dir, 'build.js', ['input', '--ws', 'api'], h.prefs({ dev: { model: 'gpt-5', effort: 'medium' } }));
+  assert.match(r.stdout, /^aviso: \S+\/arnes\/agentes\.json · dev: el modelo "gpt-5" no es haiku, sonnet, opus ni fable; se ignora$/m);
+  assert.doesNotMatch(r.stdout, /^lanzamiento:/m, 'un valor inválido se ignora y el dev va con su definición; el effort es el mismo');
+  r = run(dir, 'build.js', ['input', '--ws', 'api', '--para', 'test-writer', '--files', 'src/a.ts'], prefs);
+  assert.doesNotMatch(r.stdout, /^lanzamiento:/m, 'la entrada del test-writer la arma verify, que lo dice él');
+  h.write(dir, '.tmp/harness/plan.md', PLAN.replace('\n\n', '\nAprobado: 2026-12-14 por reglas, carril corto (api, 1 archivo(s), sin zonas de riesgo ni preguntas)\n\n'));
+  assert.doesNotMatch(run(dir, 'build.js', ['input', '--ws', 'api'], prefs).stdout, /^lanzamiento:/m, 'en el carril corto no se lanza el dev');
+  h.write(dir, '.tmp/harness/plan.md', PLAN);
+
+  h.write(dir, 'src/b.ts', 'nuevo\n');
+  r = run(dir, 'verify.js', ['run'], prefs);
+  assert.equal(r.status, 3, r.stdout + r.stderr);
+  assert.match(r.stdout, /^siguiente: lanza un arnes:test-writer por cada entrada, con su carpeta y su entrada, con model "haiku", y vuelve con verify\.js run --tras-tests$/m);
+  r = run(dir, 'verify.js', ['run']);
+  assert.match(r.stdout, /^siguiente: lanza un arnes:test-writer por cada entrada, con su carpeta y su entrada, y vuelve con verify\.js run --tras-tests$/m, 'sin archivo, como hoy');
+  r = run(dir, 'verify.js', ['run', '--integracion'], prefs);
+  assert.match(r.stdout, /^siguiente: lanza un arnes:test-writer por cada entrada, con su carpeta y su entrada, con model "haiku", y vuelve con verify\.js run --tras-tests$/m);
+  h.write(dir, 'src/b.spec.ts', 'pass|B|nuevo\n');
+  assert.equal(run(dir, 'verify.js', ['run', '--tras-tests']).status, 0);
+
+  r = run(dir, 'review.js', ['round'], prefs);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /^siguiente: lanza arnes:reviewer una vez, con effort "max", con el prompt: Lee \S+\/review\/input\.md\. Plan: \S+\/plan\.md\.$/m);
+  h.write(dir, '.tmp/harness/review/report.md', '### Hallazgos por archivo\n\n#### src/a.ts\nBLOQUEANTE [línea 2] · §3 · sobra\n\nBLOQUEANTES: 1\n');
+  assert.equal(run(dir, 'review.js', ['round', '--marca']).status, 0);
+  fs.appendFileSync(path.join(dir, 'src/a.ts'), 'c\n');
+  assert.equal(run(dir, 'verify.js', ['run']).status, 0);
+  r = run(dir, 'review.js', ['round'], prefs);
+  assert.match(r.stdout, /^ronda 2 de 3 · acotada/m);
+  assert.match(r.stdout, /^siguiente: lanza arnes:reviewer una vez, sin model \(va en opus\), con el prompt: /m, 'la ronda acotada con los mismos de la definición va sin model ni effort');
+});
+
 function shippable() {
   const c = approved();
   fs.appendFileSync(path.join(c.dir, 'src/a.ts'), 'b\n');

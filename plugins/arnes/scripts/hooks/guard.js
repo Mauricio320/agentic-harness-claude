@@ -20,6 +20,9 @@
 //   una edición del árbol, antes deja una copia en <.git común>/arnes/antes/ (keepBeforeBack). Sacar del
 //   stage cualquier archivo de configuración pasa. El almacén de lo aprobado (<.git común>/arnes/) solo se
 //   lee, también con init en curso ·
+//   cualquier comando que escriba, borre o mueva las preferencias de modelo y esfuerzo de la persona
+//   (<carpeta de configuración>/arnes/agentes.json, lib/agentes.js), o la carpeta que las tiene, con o sin
+//   proyecto y también con init en curso; leerlas pasa, y agentes.js preferencias --crear o --fijar también ·
 //   git clean -f · git branch -D de una rama con commits fuera de su destino ·
 //   git worktree remove de un worktree cuya rama tiene commits fuera de su destino ·
 //   cualquier comando cuyos argumentos nombren la ruta de un archivo de secretos (los de
@@ -59,6 +62,7 @@ const { touchesDatabase, localDb } = require('../lib/database.js');
 const { nativeWorktree } = require('../lib/worktree-nativo.js');
 const { CONFIG_SPEC, configRoot, storeRoot, configHome, prepAt, AJUSTE, AJUSTE_JS } = require('../lib/configuracion.js');
 const ajustesLib = require('../lib/ajustes.js');
+const { prefsAt, PREFS_WHY } = require('../lib/agentes.js');
 
 const CD = new Set(['cd', 'chdir', 'pushd', 'set-location', 'sl', 'push-location']);
 const LISTERS = new Set(['ls', 'dir', 'rm', 'get-childitem', 'gci', 'remove-item', 'test', '[', 'stat', 'test-path', 'get-item', 'gi']);
@@ -624,6 +628,20 @@ function liveConfig(list, dir, holder = false) {
 const samePath = (a, b) => path.resolve(a).replace(/\\/g, '/').toLowerCase() === path.resolve(b).replace(/\\/g, '/').toLowerCase();
 const isAjuste = (cmd, dir) => cmd.exe === 'node' && Boolean(cmd.args[0]) && [AJUSTE_JS, MANIFEST_JS].some((f) => samePath(toPath(dir, cmd.args[0]), f));
 
+// Las preferencias de modelo y esfuerzo de la persona (lib/agentes.js prefsAt, …/arnes/agentes.json): por el
+// shell solo se leen, en cualquier carpeta y también con init en curso, y no se borra ni se mueve la carpeta
+// que las tiene. Si el modelo las escribiera, se daría el modelo que agentes.js check le negó (2026-12-14).
+// La ruta se reconoce sin leer nada; solo un rm o un mv mira si la carpeta que nombra las tiene.
+const holdsPrefs = (abs) => fs.existsSync(path.join(abs, 'arnes', 'agentes.json')) || (path.basename(abs).toLowerCase() === 'arnes' && fs.existsSync(path.join(abs, 'agentes.json')));
+function judgePrefs(cmd, dir, reads, exe, gitSub) {
+  const out = redirectTargets(cmd.args).find((t) => prefsAt(toPath(dir, t)));
+  if (out) return `${cmd.raw} > ${out}: ${PREFS_WHY}`;
+  const hit = reads ? null : namedPaths(cmd.args, exe, gitSub).find((p) => prefsAt(toPath(dir, p)));
+  if (hit) return `${cmd.raw} ${hit}: ${PREFS_WHY}`;
+  const holder = MOVERS.has(cmd.exe) ? namedPaths(cmd.args).find((p) => holdsPrefs(toPath(dir, p))) : null;
+  return holder ? `${cmd.raw} ${holder}: tiene arnes/agentes.json, que ${PREFS_WHY}` : null;
+}
+
 function judgeConfig(cmd, dir, piece = { text: '' }, line = { readsOnly: false }) {
   const out = liveConfig(redirectTargets(cmd.args), dir);
   if (out) return `${cmd.raw} > ${out}: ${CONFIG_WHY}`;
@@ -636,6 +654,8 @@ function judgeConfig(cmd, dir, piece = { text: '' }, line = { readsOnly: false }
   if (back && liveConfig(back.files, g.dir)) return back.sides || (ownBack.length && unmergedAt(g.dir, ownBack)) ? `git ${gitSub}: ${SIDES}` : null;
   // El mensaje de un commit o el cuerpo de un MR que nombra la configuración no la toca.
   const texted = ['git', 'gh', 'glab'].includes(cmd.exe) && !expands(piece.text);
+  const prefs = judgePrefs(cmd, dir, reads, texted ? cmd.exe : '', gitSub);
+  if (prefs) return prefs;
   const hit = reads ? null : liveConfig(namedPaths(cmd.args, texted ? cmd.exe : '', gitSub), dir);
   if (hit) return `${cmd.raw} ${hit}: ${CONFIG_WHY}`;
   const holder = MOVERS.has(cmd.exe) ? liveConfig(namedPaths(cmd.args), dir, true) : null;

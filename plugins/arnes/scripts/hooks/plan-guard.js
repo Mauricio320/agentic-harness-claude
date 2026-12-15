@@ -20,6 +20,9 @@
 // una función no autoriza cambiar las reglas. Fuera de todo proyecto del arnés no se juzga. Y si el
 // manifiesto de un repo falta del árbol (está en HEAD), nada se escribe en ese repo: sin él, el
 // proyecto no carga y ninguna otra regla juzga.
+// Las preferencias de modelo y esfuerzo de la persona (<carpeta de configuración>/arnes/agentes.json,
+// lib/agentes.js) no las escribe el modelo nunca, con o sin proyecto: las edita ella o las fija
+// agentes.js preferencias --fijar con lo que pidió en su mensaje (2026-12-14).
 // Salida: JSON con permissionDecision "deny" y el motivo; nada si permite. Siempre exit 0.
 
 'use strict';
@@ -32,6 +35,7 @@ const { read, planState, retouchable, append } = require('../lib/timeline.js');
 const { projectFor } = require('../worktree-ledger.js');
 const { configRoot, storeRoot, configHome, prepAt, missingManifest, AJUSTE } = require('../lib/configuracion.js');
 const { planOwner, claudePid } = require('../lib/sesiones.js');
+const { prefsAt, PREFS_WHY } = require('../lib/agentes.js');
 
 // El reviewer escribe solo su reporte: cualquier Edit o Write suyo fuera de .tmp/harness/review del
 // proyecto se niega. El input del hook trae agent_type dentro de un subagente (arnes:reviewer) y no
@@ -83,6 +87,10 @@ function planGuard(input) {
   const abs = path.resolve(cwd, tool.file_path);
   const own = reviewerGuard(input, cwd, abs);
   if (own || input.agent_type === 'arnes:reviewer') return own;
+  // Las preferencias de la persona (lib/agentes.js, …/arnes/agentes.json): el modelo no las escribe, en
+  // ningún proyecto ni fuera de ellos, tampoco con init en curso. Si pudiera, se daría el modelo que
+  // agentes.js check le negó (2026-12-14). Solo mira la ruta.
+  if (prefsAt(abs)) return deny(`arnes guard: ${file(abs)}: ${PREFS_WHY}`);
   const rules = configGuard(abs) || goneGuard(abs);
   if (rules) return rules;
   const here = loadProject(path.dirname(abs));

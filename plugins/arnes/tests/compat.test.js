@@ -5,6 +5,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const h = require('./helpers.js');
 const compat = require('../scripts/lib/compat.js');
@@ -16,6 +17,23 @@ const esc = (v) => String(v).replace(/\./g, '\\.');
 const tested = compat.tested();
 const version = JSON.parse(read('plugins', 'arnes', '.claude-plugin', 'plugin.json')).version;
 const agent = (v) => `claude-code_${String(v).replace(/\./g, '-')}_agent`;
+
+// La carpeta de configuración sin CLAUDE_CONFIG_DIR (2026-12-14): un proceso que no hereda la variable (el
+// node agentes.js de arnes-mod, un hook) la saca de dónde está instalado el plugin, que vive dentro de ella.
+test('configDir: CLAUDE_CONFIG_DIR primero; sin ella, la carpeta que tiene la copia instalada del plugin; si no, ~/.claude', () => {
+  const home = path.join(os.homedir(), '.claude');
+  const lib = (root) => `${root}/plugins/cache/agentic-harness/arnes/0.9.2/scripts/lib`;
+  assert.equal(compat.configDir({ CLAUDE_CONFIG_DIR: 'D:\\cfg' }, lib('C:/Users/x/.claude-pdv')), 'D:\\cfg');
+  assert.equal(compat.configDir({}, 'C:\\Users\\x\\.claude-pdv\\plugins\\cache\\agentic-harness\\arnes\\0.9.2\\scripts\\lib'), 'C:\\Users\\x\\.claude-pdv');
+  assert.equal(compat.configDir({}, lib('C:/Users/x/.claude-pdv')), 'C:/Users/x/.claude-pdv');
+  assert.equal(compat.configDir({}, 'C:/Users/x/.claude-pdv\\plugins/cache\\mk/arnes\\0.9.2/scripts\\lib'), 'C:/Users/x/.claude-pdv', 'barras de los dos tipos');
+  assert.equal(compat.configDir({ CLAUDE_CONFIG_DIR: '' }, 'C:\\Users\\x\\.claude\\Plugins\\Cache\\mk\\arnes\\1.0.0\\scripts\\lib'), 'C:\\Users\\x\\.claude', 'Windows no distingue mayúsculas');
+  assert.equal(compat.configDir({}, lib('/home/x/.config/claude')), '/home/x/.config/claude');
+  assert.equal(compat.configDir({}, lib('/home/x/plugins/cache/viejo/.claude')), '/home/x/plugins/cache/viejo/.claude', 'cuenta la última plugins/cache de la ruta');
+  assert.equal(compat.configDir({}, 'C:\\Users\\x\\Desktop\\agentic-harness\\plugins\\arnes\\scripts\\lib'), home, 'un checkout del repo no es la copia instalada');
+  assert.equal(compat.configDir({}, '/plugins/cache/mk/arnes/0.9.2/scripts/lib'), home, 'sin carpeta antes de plugins/cache');
+  assert.equal(compat.configDir().length > 0, true);
+});
 
 test('compat.json fija la versión probada de Claude Code y de Node', () => {
   assert.match(tested.claudeCode, /^\d+\.\d+\.\d+$/);
